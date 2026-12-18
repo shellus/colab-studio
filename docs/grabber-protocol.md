@@ -44,7 +44,7 @@ Colab Studio 需要 GPU 时，由运行在 Colab 账号浏览器 Profile 里的�
 
 扩展 v1.3+ 常驻观测专用 Notebook 标签页（不限于抢卡期间），绝不自动点击“是否仍在使用 / 重新连接”等按钮或模拟用户活动：
 
-- 扩展事件（`source="extension"`）：`ext_connected`、`ext_disconnected`、`tab_loaded`、`tab_visibility`、`conn_state_changed`、`inactivity_prompt`（独立识别的无活动/仍在使用提示，不再并入 `captcha`）、`captcha_prompt`、`dialog_shown`、`dialog_dismissed`。
+- 扩展事件（`source="extension"`）：`ext_connected`、`ext_disconnected`、`tab_loaded`、`tab_visibility`、`conn_state_changed`、`inactivity_prompt`（断开前的“是否仍在使用”提示）、`inactivity_disconnect`（已因长时间无活动/空闲超时断开连接的对话框）、`captcha_prompt`、`dialog_shown`、`dialog_dismissed`。
 - 服务端事件（`source="server"`）：`session_adopted`、`session_started`、`session_stopped`、`session_lost`、`kernel_disconnected`、`keepalive_failed`。
 - 异常事件在标签页处于激活可见状态时通过 `captureVisibleTab` 附带 JPEG 截图；若不在前台，不强切焦点，降级为无截图并在 `screenshot_note` 记录原因。
 - 旧版扩展（不发送 `page_event`、忽略 `event_ack`）完全向后兼容。

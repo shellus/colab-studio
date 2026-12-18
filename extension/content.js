@@ -65,8 +65,10 @@
   function deepText(root, maxLen = 4000) {
     if (!root) return "";
     let out = "";
+    const visited = new Set();
     const walk = (n) => {
-      if (!n || out.length >= maxLen) return;
+      if (!n || out.length >= maxLen || visited.has(n)) return;
+      visited.add(n);
       if (n.nodeType === 3) {
         const s = n.textContent.replace(/\s+/g, " ").trim();
         if (s) out += (out ? " " : "") + s;
@@ -74,6 +76,10 @@
       }
       if (n.nodeType !== 1 && n.nodeType !== 11) return;
       if (n.tagName === "STYLE" || n.tagName === "SCRIPT") return;
+      if (n.tagName === "SLOT" && typeof n.assignedNodes === "function") {
+        for (const a of n.assignedNodes({ flatten: true })) walk(a);
+        return;
+      }
       if (n.shadowRoot) walk(n.shadowRoot);
       for (const c of n.childNodes) walk(c);
     };
@@ -352,6 +358,37 @@
     return assignedGpu(true);
   }
 
+  function isShadowDescendant(ancestor, node) {
+    for (let p = node, i = 0; p && i < 40; i++, p = parentOf(p)) {
+      if (p === ancestor) return true;
+    }
+    return false;
+  }
+
+  function dialogOnScreen(el, minW = 80, minH = 40) {
+    if (!el) return false;
+    if (onScreen(el, minW, minH)) return true;
+    // Material Web 3 的 <md-dialog> 默认使用 display: contents，宿主自身 getBoundingClientRect() 为 0x0，
+    // 需检查其 shadowRoot 内部 <dialog> 或可见子容器。
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.05) {
+        return false;
+      }
+      if (cs.display === "contents") {
+        if (el.shadowRoot) {
+          for (const inner of el.shadowRoot.querySelectorAll("dialog, [role=dialog], [role=alertdialog], .container, .scroller, div")) {
+            if (onScreen(inner, minW, minH)) return true;
+          }
+        }
+        for (const child of el.children || []) {
+          if (onScreen(child, minW, minH)) return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
   function activeDialogs() {
     const candidates = deepAll(
       "mwc-dialog, md-dialog, paper-dialog, colab-dialog, colab-recaptcha-dialog, dialog, [role=dialog], [role=alertdialog]"
@@ -365,26 +402,32 @@
         el.getAttribute?.("role") === "alertdialog" ||
         el.getAttribute?.("role") === "dialog" ||
         el.tagName === "COLAB-RECAPTCHA-DIALOG";
-      if (!isOpen || !onScreen(el, 80, 40)) continue;
-      if (!uniq.some((u) => u.contains(el) || el.contains(u))) uniq.push(el);
+      if (!isOpen || !dialogOnScreen(el, 80, 40)) continue;
+      if (!uniq.some((u) => isShadowDescendant(u, el) || isShadowDescendant(el, u))) uniq.push(el);
     }
     return uniq;
   }
 
-  const INACTIVITY_TEXT_RE =
-    /是否仍在使用|您还在吗|长时间未活动|因不活动|不活动.*断开|已因不活动|are you still there|still there\?|due to inactivity|idle timeout|disconnected.*inactiv|runtime.*inactiv/i;
+  // 断开前的无活动确认提示（尚未断开）
+  const INACTIVITY_PROMPT_RE =
+    /是否仍在使用|您还在吗|are you still there|still there\?/i;
+
+  // 已因无活动/空闲超时而断开连接（中英文 Colab 对话框）
+  const INACTIVITY_DISCONNECT_RE =
+    /(?:因长时间(?:没有|未)活动|长时间(?:没有|未)活动|因不活动|由于不活动|空闲超时).*(?:已断开|断开连接|已终止|已回收)|(?:已断开|断开连接|已终止).*(?:没有活动|未活动|不活动|空闲超时)|due to inactivity|disconnected.*inactiv|inactiv.*disconnect|idle timeout.*disconnect|runtime.*disconnected.*inactiv/i;
 
   const CAPTCHA_TEXT_RE =
     /captcha|recaptcha|机器人|robot|人机验证|请证明您不是|证明你不是|verify you are human|verify it'?s you|not a robot|异常流量|unusual traffic|security check|安全验证/i;
 
   const DISCONNECT_DIALOG_RE =
-    /运行时已断开|已断开连接|会话已终止|会话已崩溃|runtime disconnected|session crashed|your session crashed|disconnected from runtime|runtime recycled|后端已终止/i;
+    /代码执行程序已断开连接|运行时已断开|已断开连接|会话已终止|会话已崩溃|runtime disconnected|session crashed|your session crashed|disconnected from runtime|runtime recycled|后端已终止/i;
 
   function classifyDialog(d) {
     const text = textOf(d).slice(0, 600);
     if (!text) return null;
     if (/^(更改运行时类型|Change runtime type|正在进行的会话|Active sessions)/i.test(text)) return null;
-    if (INACTIVITY_TEXT_RE.test(text)) return { kind: "inactivity", text };
+    if (INACTIVITY_DISCONNECT_RE.test(text)) return { kind: "inactivity_disconnect", text };
+    if (INACTIVITY_PROMPT_RE.test(text)) return { kind: "inactivity", text };
     if (CAPTCHA_TEXT_RE.test(text)) return { kind: "captcha", text };
     if (/启用浏览器通知|browser notifications|在“设置”中启用/i.test(text)) return { kind: "benign_notice", text };
     if (
@@ -991,7 +1034,11 @@
           let etype = "dialog_shown";
           let sev = "warning";
           let summary = `出现对话框（${dlg.kind}）`;
-          if (dlg.kind === "inactivity") {
+          if (dlg.kind === "inactivity_disconnect") {
+            etype = "inactivity_disconnect";
+            sev = "error";
+            summary = "检测到 Colab 因长时间无活动已断开对话框（仅观测，未干预）";
+          } else if (dlg.kind === "inactivity") {
             etype = "inactivity_prompt";
             sev = "warning";
             summary = "检测到 Colab 无活动/仍在使用提示（仅观测，未干预）";

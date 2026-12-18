@@ -66,6 +66,7 @@ const EVENT_TYPE_META: Record<string, { label: string; color: string }> = {
   tab_visibility: { label: "前后台切换", color: "default" },
   conn_state_changed: { label: "连接态变化", color: "blue" },
   inactivity_prompt: { label: "无活动提示", color: "volcano" },
+  inactivity_disconnect: { label: "无活动断开", color: "red" },
   captcha_prompt: { label: "人机验证", color: "red" },
   dialog_shown: { label: "对话框出现", color: "gold" },
   dialog_dismissed: { label: "对话框消失", color: "default" },
