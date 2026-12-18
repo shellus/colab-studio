@@ -1037,7 +1037,7 @@
           if (dlg.kind === "inactivity_disconnect") {
             etype = "inactivity_disconnect";
             sev = "error";
-            summary = "检测到 Colab 因长时间无活动已断开对话框（仅观测，未干预）";
+            summary = "检测到 Colab 因长时间无活动已断开对话框";
           } else if (dlg.kind === "inactivity") {
             etype = "inactivity_prompt";
             sev = "warning";
