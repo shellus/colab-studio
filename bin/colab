@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# colab CLI 包装：使用项目级 ADC 凭证与项目级会话状态文件
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+self="$(realpath "$0")"
+real=""
+while read -r c; do [[ "$(realpath "$c")" != "$self" ]] && { real="$c"; break; }; done < <(type -ap colab)
+[[ -n "$real" ]] || { echo "找不到 colab CLI" >&2; exit 1; }
+mkdir -p "$COLAB_STUDIO_HOME/.colab"
+exec "$real" --auth adc --config "$COLAB_STUDIO_HOME/.colab/sessions.json" "$@"

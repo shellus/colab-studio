@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Colab Studio GPU Grabber - 行为说明与设置</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --text: #0f172a;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --primary: #2563eb;
+        --primary-hover: #1d4ed8;
+        --ok: #15803d;
+        --ok-bg: rgba(21, 128, 61, 0.08);
+        --err: #b91c1c;
+        --err-bg: rgba(185, 28, 28, 0.08);
+        --info-bg: rgba(37, 99, 235, 0.07);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f172a;
+          --card: #1e293b;
+          --text: #f1f5f9;
+          --muted: #94a3b8;
+          --border: #334155;
+          --ok: #4ade80;
+          --ok-bg: rgba(74, 222, 128, 0.12);
+          --err: #f87171;
+          --err-bg: rgba(248, 113, 113, 0.12);
+          --info-bg: rgba(96, 165, 250, 0.12);
+        }
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px 48px;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.55;
+      }
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px 24px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 21px;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font-size: 16px;
+      }
+      .sub {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+        margin-top: 12px;
+      }
+      @media (max-width: 640px) {
+        .grid-2 {
+          grid-template-columns: 1fr;
+        }
+      }
+      .box {
+        border-radius: 10px;
+        padding: 14px 16px;
+        border: 1px solid var(--border);
+      }
+      .box.do {
+        background: var(--ok-bg);
+      }
+      .box.dont {
+        background: var(--err-bg);
+      }
+      .box h3 {
+        margin: 0 0 8px;
+        font-size: 14px;
+      }
+      .box.do h3 {
+        color: var(--ok);
+      }
+      .box.dont h3 {
+        color: var(--err);
+      }
+      .box ul {
+        margin: 0;
+        padding-left: 18px;
+        font-size: 13px;
+      }
+      .box li {
+        margin: 5px 0;
+      }
+      .conn-summary {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 8px;
+        background: var(--info-bg);
+        font-size: 13px;
+      }
+      .conn-summary code {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+      }
+      .field {
+        margin: 14px 0;
+      }
+      label.field-label {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        margin-bottom: 5px;
+      }
+      input[type="text"],
+      input[type="url"],
+      input[type="password"],
+      input[type="number"] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 9px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--text);
+        font-size: 13px;
+      }
+      .range-row {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        gap: 8px;
+        align-items: center;
+      }
+      .hint {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 4px;
+      }
+      .toggle-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .toggle-item:last-of-type {
+        border-bottom: none;
+      }
+      .toggle-title {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .toggle-desc {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+        margin-top: 2px;
+        accent-color: var(--primary);
+        cursor: pointer;
+      }
+      .actions {
+        margin-top: 16px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      button {
+        padding: 9px 18px;
+        border: none;
+        border-radius: 8px;
+        background: var(--primary);
+        color: #fff;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover {
+        background: var(--primary-hover);
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      #status {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      #status.ok {
+        color: var(--ok);
+      }
+      #status.err {
+        color: var(--err);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card" id="about">
+        <h1>Colab Studio GPU Grabber <span id="verText" style="font-size: 13px; color: var(--muted); font-weight: 500"></span></h1>
+        <p class="sub">这个扩展只负责按你的安全限制，在专用 Colab Notebook 网页端帮 Colab Studio 拿到目标 GPU，所有行为透明、可配置。</p>
+
+        <div class="grid-2">
+          <div class="box do">
+            <h3>它会做</h3>
+            <ul>
+              <li>只操作你指定的<strong>专用 Notebook 标签页</strong>。</li>
+              <li>收到 Colab Studio 指令后，按人类操作间隔选择档位并点击连接，等待 Colab 分配。</li>
+              <li>分到不可接受的卡（如 L4/T4）时，按下方开关<strong>断开并删除该运行时</strong>（或暂停等你决定）。</li>
+              <li>抢到可接受的卡后<strong>保持连接</strong>，通知 Colab Studio 接管。</li>
+              <li>遇到人机验证（reCAPTCHA / 确认框）立刻停下全部操作，发通知等你手动处理。</li>
+            </ul>
+          </div>
+          <div class="box dont">
+            <h3>它不会做</h3>
+            <ul>
+              <li><strong>不碰其它标签页</strong>，也不碰你账号下的其它运行时。</li>
+              <li><strong>不主动调用 Colab 识别接口</strong>，只被动读取页面自身状态与页面自己收到的结果来识别卡型。</li>
+              <li><strong>不自动点击或绕过验证码</strong>。</li>
+              <li><strong>不在 Notebook 里执行任何代码</strong>。</li>
+              <li>抢到可接受的卡并交给 Colab Studio 后<strong>不会主动断开</strong>（后续停卡由 Colab Studio 管理）。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="conn-summary">
+          <div><strong>当前连接对象：</strong><code id="currentServerDisplay">未配置</code></div>
+          <div style="margin-top: 4px">
+            <strong>Colab Studio 可下达的指令：</strong>
+            ① <code>grab</code>（开始抢卡，携带想要的卡型、可接受列表、点选顺序与最长等待；若比扩展限制激进，按扩展限制执行）；
+            ② <code>cancel</code>（取消本次抢卡，若已连上但未接管则释放）；
+            ③ <code>adopted / adopt_failed</code>（确认接管成功或失败）。服务端不能读写其它标签页，也不能下发执行代码指令。
+          </div>
+        </div>
+      </div>
+
+      <form id="form" class="wrap" style="gap: 18px">
+        <div class="card">
+          <h2>关键行为设置</h2>
+          <p class="sub">所有限制均以“更保守者为准”：即使 Colab Studio 下发了更短的间隔，也会按这里设置的下限执行。</p>
+
+          <div class="toggle-item">
+            <div>
+              <div class="toggle-title">总开关（默认：开启）</div>
+              <div class="toggle-desc">关闭后仍保持与 Colab Studio 的在线状态显示，但会直接忽略所有 Colab Studio 下发的抢卡指令。</div>
+            </div>
+            <input id="enabled" type="checkbox" />
+          </div>
+
+          <div class="toggle-item">
+            <div>
+              <div class="toggle-title">分到不可接受的卡时自动删除运行时（默认：开启）</div>
+              <div class="toggle-desc">开启后会立即断开并删除 L4/T4 等降级运行时以省算力点；关闭后只上报并暂停，在 Popup 里等你决定保留还是删除。</div>
+            </div>
+            <input id="autoDeleteDowngraded" type="checkbox" />
+          </div>
+
+          <div class="toggle-item">
+            <div>
+              <div class="toggle-title">需要专用标签页时允许自动打开（默认：开启）</div>
+              <div class="toggle-desc">关闭后若专用 Notebook 标签页没开着，扩展不会擅自新建标签页，而是暂停提醒你手动打开。</div>
+            </div>
+            <input id="autoOpenTab" type="checkbox" />
+          </div>
+
+          <div class="toggle-item">
+            <div>
+              <div class="toggle-title">浏览器系统通知（默认：开启）</div>
+              <div class="toggle-desc">在遇到人机验证、抢到可接受的卡、或删除了不可接受的运行时弹出桌面通知。</div>
+            </div>
+            <input id="enableNotifications" type="checkbox" />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="maxAttemptsPerHour">每小时尝试上限（默认：6 次）</label>
+            <input id="maxAttemptsPerHour" type="number" min="1" max="30" />
+            <div class="hint">近 1 小时内发起连接达到上限后自动暂停等待冷却，避免高频操作触发 Colab 风控。</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label">切档冷却范围（秒，默认：180 – 240 秒，即 3–4 分钟）</label>
+            <div class="range-row">
+              <input id="tierSwitchMinS" type="number" min="60" max="1800" />
+              <span style="color: var(--muted)">至</span>
+              <input id="tierSwitchMaxS" type="number" min="60" max="1800" />
+            </div>
+            <div class="hint">同一轮里从一个档位（如 H100）切换到下一个档位（如 G4）前，至少等待这段随机时间。</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="roundIntervalMinS">两轮之间最小间隔（秒，默认：300 秒，即 5 分钟）</label>
+            <input id="roundIntervalMinS" type="number" min="60" max="3600" />
+            <div class="hint">一整轮所有档位试完后，到下一轮开始的最低冷却时间（附加 0–60 秒随机抖动）。</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label">页面操作间隔范围（毫秒，默认：2000 – 5000 毫秒，即 2–5 秒）</label>
+            <div class="range-row">
+              <input id="actionDelayMinMs" type="number" min="1000" max="15000" step="100" />
+              <span style="color: var(--muted)">至</span>
+              <input id="actionDelayMaxMs" type="number" min="1000" max="15000" step="100" />
+            </div>
+            <div class="hint">每次打开菜单、勾选档位、点击保存和点击连接之间的随机停顿，模拟正常人类手速。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>服务端与专用 Notebook 配置</h2>
+          <p class="sub">仅保存在本浏览器 Profile 的本地存储（chrome.storage.local）中，不写入源码。</p>
+
+          <div class="field">
+            <label class="field-label" for="serverUrl">服务端 WebSocket URL</label>
+            <input id="serverUrl" type="url" placeholder="wss://your-server.example/api/grabber/ws" autocomplete="off" />
+            <div class="hint">Colab Studio 提供的 /api/grabber/ws 端点地址。</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="token">共享鉴权令牌 (Token)</label>
+            <input id="token" type="password" placeholder="输入服务端共享令牌" autocomplete="off" />
+            <div class="hint">建立 WebSocket 后首条 hello 消息携带此令牌完成鉴权。</div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="notebookUrl">专用 Colab Notebook URL</label>
+            <input id="notebookUrl" type="url" placeholder="https://colab.research.google.com/drive/..." autocomplete="off" />
+            <div class="hint">扩展只会操作这一个专用 Notebook 标签页（不触碰其它标签页）。</div>
+          </div>
+
+          <div class="actions">
+            <button type="submit">保存设置</button>
+            <button type="button" id="toggleToken" class="secondary">显示/隐藏令牌</button>
+            <button type="button" id="resetDefaults" class="secondary">恢复安全默认值</button>
+            <span id="status"></span>
+          </div>
+        </div>
+      </form>
+    </div>
+    <script src="options.js"></script>
+  </body>
+</html>

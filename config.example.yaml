@@ -1,0 +1,180 @@
+server:
+  host: "0.0.0.0"
+  port: 3018
+  data_dir: "./data"
+  session_secret: "replace-with-random-hex-secret"
+  upload_max_mb: 20
+
+auth:
+  # 静态多用户配置：role 可选 admin | user；password 支持完整 $2a$/$2b$/$2y$ bcrypt hash，
+  # 也可首次填明文（UTF-8 <= 72 字节），启动时自动以 cost 12 生成 hash 并原地原子写回。
+  users:
+    - username: admin
+      password: "$2b$12$REPLACE_WITH_BCRYPT_HASH"
+      role: admin
+    - username: alice
+      password: "REPLACE_WITH_INITIAL_PASSWORD"
+      role: user
+  cookie_max_age_days: 30
+
+proxy:
+  http: "http://127.0.0.1:7890"
+  https: "http://127.0.0.1:7890"
+  all: "http://127.0.0.1:7890"
+  no_proxy: "localhost,127.0.0.1"
+
+civitai:
+  api_key: ""
+
+huggingface:
+  token: ""
+
+grabber:
+  enabled: false
+  # 浏览器抢卡扩展共享鉴权令牌（与扩展选项页一致，勿提交到 Git）
+  token: ""
+  # 专用于抢卡的 Colab Notebook URL
+  notebook_url: ""
+  targets:
+    - "H100"
+    - "A100"
+  accept:
+    - "H100"
+    - "A100"
+    - "G4"
+  select_order:
+    - "H100"
+    - "G4"
+  interval_s: 60
+  max_minutes: 60
+
+notify:
+  enabled: false
+  # 企业微信群机器人 Webhook 完整 URL（含 key，勿提交到 Git）
+  wecom_webhook: ""
+  # 工作台外网链接，用于消息末尾跳转（可选）
+  public_url: "https://colab-studio.example.com"
+  grabber_offline_alert_minutes: 10
+  error_dedupe_minutes: 10
+  # 只推送需要人工处理的事件到企业微信（grabber=验证码/扩展受阻，grabber_offline_waiting=扩展离线且有任务等卡）；
+  # 可选追加 big_gpu_acquired / big_gpu_lost / keepalive_error / job_failed / batch_done，未列出的只走网页通知
+  wecom_events: [grabber, grabber_offline_waiting]
+
+colab:
+  session_name: "colab-studio"
+  gpu: "L4"
+  # 按优先级轮换申请卡型（支持 :highmem 后缀如 A100:highmem）；留空时仅使用上方 gpu 字段
+  gpu_preference:
+    - "H100"
+    - "A100:highmem"
+    - "A100"
+    - "G4"
+    - "L4"
+  # 开启后，开机时优先接管网页端已开的 [?] GPU 会话（大卡优先），接管后按正常流程登记并停机
+  adopt_web_sessions: true
+  # 普通小卡（L4/T4）空闲自动停机时间（分钟）
+  idle_timeout_minutes: 30
+  # 大卡（A100/H100/G4，显存 >=40GB）空闲自动停机时间（分钟），默认 4 小时避免频繁放弃难抢的大卡
+  idle_timeout_minutes_big: 240
+  # 空闲期间低频保活间隔（秒，默认 8 分钟一次轻量 exec，防止 Colab 服务端提前回收空闲内核）
+  idle_keepalive_interval_seconds: 480
+  drive_folder: "colab-studio-models"
+  drive_quota_project: ""
+  drive_download_workers: 8
+  edit_model_key: "qwen21"
+  edit_max_long_side: 1280
+  edit_max_reference_images: 3
+  # 队列合批上限：连续同模型任务合并为一次 upload + exec（1~32，默认 8）
+  batch_max_jobs: 8
+  # 显存调度阈值（GB）：>=36GB Qwen FP8 全上卡不 offload；>=60GB SDXL 与 Qwen 双模型同时常驻
+  qwen_no_offload_min_vram_gb: 36.0
+  dual_resident_min_vram_gb: 60.0
+  start_max_retries: 3
+  start_retry_max_seconds: 600
+  start_retry_base_delay_seconds: 15
+  pip_packages:
+    - "diffusers>=0.43.0"
+    - "transformers"
+    - "accelerate"
+    - "safetensors"
+    - "peft"
+    - "torchao>=0.16.0"
+    - "requests"
+    - "hf_transfer"
+    - "sentencepiece"
+
+models:
+  lustify:
+    name: "Lustify ZENITH V9"
+    family: "sdxl"
+    civitai_version_id: 3045803
+    filename: "lustify_zenith_v9.safetensors"
+    sampler: "dpmpp_2m_sde_karras"
+    steps: 30
+    cfg: 4.0
+    clip_skip: 1
+    prompt_prefix: ""
+    negative_prompt: "child, teen, young, cartoon, 3d, lowres, blurry, extra fingers, watermark, text"
+  realvis:
+    name: "RealVisXL V5.0 fp16"
+    family: "sdxl"
+    civitai_version_id: 789646
+    hf_repo: "SG161222/RealVisXL_V5.0"
+    hf_filename: "RealVisXL_V5.0_fp16.safetensors"
+    filename: "realvisxl_v5_fp16.safetensors"
+    sampler: "dpmpp_sde_karras"
+    steps: 30
+    cfg: 5.0
+    clip_skip: 1
+    prompt_prefix: ""
+    negative_prompt: "worst quality, low quality, illustration, 3d, 2d, painting, cartoons, sketch, open mouth, child, teen"
+  juggernaut:
+    name: "Juggernaut XL Ragnarok"
+    family: "sdxl"
+    civitai_version_id: 1759168
+    filename: "juggernaut_xl_ragnarok.safetensors"
+    sampler: "dpmpp_2m_sde"
+    steps: 35
+    cfg: 4.5
+    clip_skip: 1
+    prompt_prefix: ""
+    negative_prompt: "child, teen, young, cartoon, painting, lowres, deformed hands"
+  ponyrealism:
+    name: "Pony Realism v2.2"
+    family: "pony"
+    civitai_version_id: 914390
+    filename: "pony_realism_v22.safetensors"
+    sampler: "dpmpp_2m_sde_karras"
+    steps: 30
+    cfg: 6.5
+    clip_skip: 2
+    prompt_prefix: "score_9, score_8_up, score_7_up, "
+    negative_prompt: "score_4, score_5, score_6, child, teen, young, cartoon, lowres, bad hands"
+  cyberpony:
+    name: "CyberRealistic Pony v18 fp16"
+    family: "pony"
+    civitai_version_id: 2884631
+    filename: "cyberrealistic_pony_v18_fp16.safetensors"
+    sampler: "dpmpp_sde_karras"
+    steps: 30
+    cfg: 5.0
+    clip_skip: 2
+    prompt_prefix: "score_9, score_8_up, score_7_up, "
+    negative_prompt: "score_6, score_5, score_4, worst quality, low quality, lowres, bad anatomy, bad hands, watermark, child, teen"
+  qwen21:
+    name: "Qwen-Image-2.1 Uncensored (FP8)"
+    family: "qwen21"
+    # 可选 chatrlabs_fp8（默认无限制 FP8 + 8步 Turbo LoRA）或 official_bf16（官方 Qwen/Qwen-Image-2.1-Turbo BF16）；禁止 bnb NF4
+    qwen_variant: "chatrlabs_fp8"
+    base_hf_repo: "Qwen/Qwen-Image-2.1-Turbo"
+    transformer_hf_repo: "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized"
+    transformer_subfolder: "qwen-image-2.1-step90000-FP8-torchao"
+    lora_hf_repo: "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-LoRA-v0.1"
+    lora_weight_name: "chatrlabs-omni-turbo-8step-fp32.safetensors"
+    supports_edit: true
+    sampler: "flowmatch_turbo"
+    steps: 8
+    cfg: 1.0
+    clip_skip: 1
+    prompt_prefix: ""
+    negative_prompt: ""

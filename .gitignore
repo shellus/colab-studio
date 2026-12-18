@@ -1,0 +1,16 @@
+.gcloud/
+.colab/
+.venv/
+out/
+data/
+*.zip
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+config.yaml
+.config.yaml.lock
+README.local.md
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo

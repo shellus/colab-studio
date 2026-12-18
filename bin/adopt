@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# 接管在 Colab 网页端开启的会话，写入 $COLAB_STUDIO_HOME/.colab/sessions.json 并登记到 data/colab_endpoints.json。
+# 用法：bin/adopt <endpoint> [-s <session_name>]
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+
+ENDPOINT=""
+SESSION_NAME="colab-studio"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -s|--session)
+      SESSION_NAME="${2:?缺少会话名}"
+      shift 2
+      ;;
+    -h|--help)
+      echo "用法：$0 <endpoint> [-s <session_name>]"
+      exit 0
+      ;;
+    -*)
+      echo "未知参数: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [[ -z "$ENDPOINT" ]]; then
+        ENDPOINT="$1"
+      else
+        echo "多余参数: $1" >&2
+        exit 1
+      fi
+      shift
+      ;;
+  esac
+done
+
+[[ -n "$ENDPOINT" ]] || { echo "用法：$0 <endpoint> [-s <session_name>]" >&2; exit 1; }
+
+# 定位 colab CLI 所用的 Python 解释器（从 colab 脚本 shebang 提取）
+self="$(realpath "$COLAB_STUDIO_CODE_ROOT/bin/colab")"
+real_colab=""
+while read -r c; do
+  [[ "$(realpath "$c")" != "$self" ]] && { real_colab="$c"; break; }
+done < <(type -ap colab)
+[[ -n "$real_colab" ]] || { echo "找不到 colab CLI" >&2; exit 1; }
+COLAB_PY="$(head -n 1 "$real_colab" | sed 's/^#!//')"
+[[ -x "$COLAB_PY" ]] || { echo "找不到 colab Python: $COLAB_PY" >&2; exit 1; }
+
+mkdir -p "$COLAB_STUDIO_HOME/.colab" "$COLAB_STUDIO_HOME/data"
+SESSIONS_FILE="$COLAB_STUDIO_HOME/.colab/sessions.json"
+ENDPOINTS_FILE="$COLAB_STUDIO_HOME/data/colab_endpoints.json"
+ADOPTED_FILE="$COLAB_STUDIO_HOME/data/colab_adopted_endpoints.json"
+
+"$COLAB_PY" - "$ENDPOINT" "$SESSION_NAME" "$SESSIONS_FILE" "$ENDPOINTS_FILE" "$ADOPTED_FILE" <<'PY'
+import json
+import sys
+from pathlib import Path
+from colab_cli.auth import AuthProvider
+from colab_cli.common import state
+from colab_cli.state import SessionState
+
+endpoint, name, sessions_file, endpoints_file, adopted_file = sys.argv[1:6]
+state.auth_provider = AuthProvider.ADC
+state.config_path = sessions_file
+
+
+def _add_endpoint(path_str: str, ep: str) -> None:
+    p = Path(path_str)
+    eps: set[str] = set()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                eps = {str(x) for x in data if x}
+        except Exception:
+            pass
+    eps.add(ep)
+    p.write_text(json.dumps(sorted(eps), indent=2) + "\n", encoding="utf-8")
+
+
+for a in state.client.list_assignments():
+    if a.endpoint == endpoint:
+        p = a.runtime_proxy_info
+        state.store.add(
+            SessionState(
+                name=name,
+                token=p.token,
+                url=p.url,
+                endpoint=a.endpoint,
+                token_expires_at=p.expires_at(),
+                variant=a.variant.name,
+                accelerator=str(a.accelerator.value),
+                machine_shape=a.machine_shape.name,
+            )
+        )
+        _add_endpoint(endpoints_file, endpoint)
+        _add_endpoint(adopted_file, endpoint)
+        print(f"adopted {endpoint} as {name}: {a.accelerator.value} {a.machine_shape.name}")
+        break
+else:
+    sys.exit(f"endpoint {endpoint} not found on server")
+PY

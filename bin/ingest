@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# 开一个 Colab CPU 会话，将 config.yaml 中的模型从 Civitai 下载并入库到 Google Drive。
+# 用法：bin/ingest [model_key ...]   不传参数时入库全部模型。
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+
+CODE_ROOT="$COLAB_STUDIO_CODE_ROOT"
+HOME_ROOT="$COLAB_STUDIO_HOME"
+CFG="$HOME_ROOT/config.yaml"
+SESSION="colab-studio-ingest"
+PY="$CODE_ROOT/.venv/bin/python"
+[[ -x "$PY" ]] || PY="python3"
+
+[[ -f "$CFG" ]] || { echo "缺少 config.yaml ($CFG)" >&2; exit 1; }
+[[ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]] || { echo "未登录项目 ADC，请先运行 bin/login" >&2; exit 1; }
+
+TOKEN="$(gcloud auth application-default print-access-token)"
+SCOPES="$(curl -s "https://oauth2.googleapis.com/tokeninfo?access_token=$TOKEN" | "$PY" -c 'import sys,json; print(json.load(sys.stdin).get("scope",""))')"
+if [[ "$SCOPES" != *"https://www.googleapis.com/auth/drive"* ]]; then
+  echo "错误：当前项目 ADC 缺少 Google Drive (drive.file) scope，请先运行 bin/login 重新授权。" >&2
+  exit 1
+fi
+
+mapfile -t KEYS < <("$PY" - "$CFG" "$@" <<'PY'
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+wanted = sys.argv[2:]
+all_models = cfg.get("models") or {}
+if wanted:
+    missing = [k for k in wanted if k not in all_models]
+    if missing:
+        raise SystemExit(f"未知模型键: {', '.join(missing)}")
+    keys = wanted
+else:
+    keys = list(all_models.keys())
+for k in keys:
+    print(k)
+PY
+)
+
+echo "准备入库 ${#KEYS[@]} 个模型: ${KEYS[*]}"
+
+TMP_JSON="$(mktemp)"
+cleanup() {
+  rm -f "$TMP_JSON"
+  "$CODE_ROOT/bin/colab" stop -s "$SESSION" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+"$CODE_ROOT/bin/colab" new -s "$SESSION"
+
+# 逐个模型刷新短时 ADC access token，避免批量入库超过 1 小时触发 401
+for KEY in "${KEYS[@]}"; do
+  echo "=== 入库模型: $KEY ==="
+  TOKEN="$(gcloud auth application-default print-access-token)"
+  "$PY" - "$CFG" "$TOKEN" "$TMP_JSON" "$KEY" "$GOOGLE_APPLICATION_CREDENTIALS" <<'PY'
+import json, sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+token, out_path, key, adc_path = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+adc = json.load(open(adc_path, encoding="utf-8"))
+quota_project = (cfg.get("colab") or {}).get("drive_quota_project") or adc.get("quota_project_id") or ""
+m = (cfg.get("models") or {})[key]
+payload = {
+    "drive_access_token": token,
+    "drive_quota_project": quota_project,
+    "drive_folder": (cfg.get("colab") or {}).get("drive_folder", "colab-studio-models"),
+    "civitai_key": (cfg.get("civitai") or {}).get("api_key", ""),
+    "models": [
+        {
+            "key": key,
+            "filename": m["filename"],
+            "civitai_version_id": m.get("civitai_version_id"),
+        }
+    ],
+}
+open(out_path, "w", encoding="utf-8").write(json.dumps(payload))
+PY
+  "$CODE_ROOT/bin/colab" upload -s "$SESSION" "$TMP_JSON" /content/ingest.json
+  "$CODE_ROOT/bin/colab" exec -s "$SESSION" -f "$CODE_ROOT/worker/ingest_remote.py" --timeout 0
+done
+
+echo "全部模型入库完成，正在停止 CPU 会话..."

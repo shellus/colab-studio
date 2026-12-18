@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# 显示项目凭证对应的账号与 scope
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+[[ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]] || { echo "未登录，先运行 bin/login" >&2; exit 1; }
+t="$(gcloud auth application-default print-access-token)"
+curl -s "https://oauth2.googleapis.com/tokeninfo?access_token=$t" \
+  | python3 -c 'import sys,json;d=json.load(sys.stdin);print("账号:",d.get("email"));print("scope:",d.get("scope"))'

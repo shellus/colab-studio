@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 用本项目专用的 Google 账号登录 ADC（带 Colab 与 Drive scope），凭证写入 $COLAB_STUDIO_HOME/.gcloud/
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+
+ADC_PATH="$GOOGLE_APPLICATION_CREDENTIALS"
+PY="$COLAB_STUDIO_CODE_ROOT/.venv/bin/python"
+[[ -x "$PY" ]] || PY="python3"
+
+# 记录原 ADC 中的 quota_project_id，避免重新登录后被覆盖丢失
+OLD_QUOTA_PROJECT=""
+if [[ -f "$ADC_PATH" ]]; then
+  OLD_QUOTA_PROJECT="$("$PY" - "$ADC_PATH" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("quota_project_id") or "")
+except Exception:
+    print("")
+PY
+)"
+fi
+
+unset GOOGLE_APPLICATION_CREDENTIALS  # 登录前避免 gcloud 读取旧文件报错
+gcloud auth application-default login --no-launch-browser \
+  --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory,https://www.googleapis.com/auth/drive.file
+
+# 自动写回 quota_project_id：优先取 config.yaml 的 colab.drive_quota_project，其次取原 ADC 中的值
+if [[ -f "$ADC_PATH" ]]; then
+  "$PY" - "$ADC_PATH" "$COLAB_STUDIO_HOME/config.yaml" "$OLD_QUOTA_PROJECT" <<'PY'
+import json, os, sys
+adc_path, cfg_path, old_qp = sys.argv[1], sys.argv[2], sys.argv[3].strip()
+cfg_qp = ""
+if os.path.exists(cfg_path):
+    try:
+        import yaml
+        cfg = yaml.safe_load(open(cfg_path, encoding="utf-8")) or {}
+        cfg_qp = str((cfg.get("colab") or {}).get("drive_quota_project") or "").strip()
+    except Exception:
+        pass
+target_qp = cfg_qp or old_qp
+if target_qp:
+    data = json.load(open(adc_path, encoding="utf-8"))
+    data["quota_project_id"] = target_qp
+    open(adc_path, "w", encoding="utf-8").write(json.dumps(data, indent=2) + "\n")
+    print(f"已自动写回 quota_project_id: {target_qp}")
+PY
+fi

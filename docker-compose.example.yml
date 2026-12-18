@@ -1,0 +1,23 @@
+services:
+  colab-studio:
+    image: colab-studio:latest
+    build:
+      context: .
+    container_name: colab-studio
+    restart: unless-stopped
+    ports:
+      - "3018:3018"
+    environment:
+      - COLAB_STUDIO_HOME=/data/studio
+      - TZ=UTC
+    volumes:
+      - ./config.yaml:/data/studio/config.yaml
+      - ./.gcloud:/data/studio/.gcloud
+      - ./.colab:/data/studio/.colab
+      - ./data:/data/studio/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3018/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

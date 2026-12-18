@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Colab Studio GPU Grabber</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --text: #0f172a;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --primary: #2563eb;
+        --primary-bg: rgba(37, 99, 235, 0.1);
+        --danger: #dc2626;
+        --danger-bg: rgba(220, 38, 38, 0.1);
+        --ok: #15803d;
+        --ok-bg: rgba(21, 128, 61, 0.1);
+        --warn: #b45309;
+        --warn-bg: rgba(217, 119, 6, 0.12);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f172a;
+          --card: #1e293b;
+          --text: #f1f5f9;
+          --muted: #94a3b8;
+          --border: #334155;
+          --primary: #60a5fa;
+          --primary-bg: rgba(96, 165, 250, 0.14);
+          --danger: #f87171;
+          --danger-bg: rgba(248, 113, 113, 0.14);
+          --ok: #4ade80;
+          --ok-bg: rgba(74, 222, 128, 0.14);
+          --warn: #fbbf24;
+          --warn-bg: rgba(251, 191, 36, 0.14);
+        }
+      }
+      body {
+        width: 410px;
+        margin: 0;
+        padding: 12px;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 13px;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.45;
+      }
+      .header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .title {
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .ver {
+        font-size: 11px;
+        color: var(--muted);
+        font-weight: 500;
+        margin-left: 4px;
+      }
+      .header-actions {
+        display: flex;
+        gap: 5px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 11px 12px;
+        margin-bottom: 10px;
+      }
+      .card-title {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-weight: 700;
+        font-size: 13px;
+        margin-bottom: 8px;
+      }
+      .pill {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--border);
+      }
+      .pill.ok {
+        background: var(--ok-bg);
+        color: var(--ok);
+      }
+      .pill.warn {
+        background: var(--warn-bg);
+        color: var(--warn);
+      }
+      .pill.err {
+        background: var(--danger-bg);
+        color: var(--danger);
+      }
+      .standby-box {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--ok-bg);
+        color: var(--text);
+        font-size: 13px;
+      }
+      .standby-box.warn {
+        background: var(--warn-bg);
+      }
+      .standby-box.err {
+        background: var(--danger-bg);
+      }
+      .meta-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 6px;
+      }
+      .meta-row strong {
+        color: var(--text);
+      }
+      /* Timeline */
+      .timeline {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 6px 0 4px;
+      }
+      .step {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        border: 1px solid transparent;
+      }
+      .step .dot {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        font-weight: 700;
+        margin-top: 1px;
+        background: var(--border);
+        color: var(--muted);
+      }
+      .step.done {
+        color: var(--text);
+      }
+      .step.done .dot {
+        background: var(--ok-bg);
+        color: var(--ok);
+      }
+      .step.active {
+        background: var(--primary-bg);
+        border-color: var(--primary);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .step.active .dot {
+        background: var(--primary);
+        color: #fff;
+      }
+      .step.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .step.warn .dot {
+        background: var(--warn);
+        color: #fff;
+      }
+      .step.err {
+        background: var(--danger-bg);
+        border-color: var(--danger);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .step.err .dot {
+        background: var(--danger);
+        color: #fff;
+      }
+      .step-sub {
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .pause-banner {
+        margin-top: 8px;
+        padding: 9px 10px;
+        border-radius: 8px;
+        background: var(--danger-bg);
+        border: 1px solid var(--danger);
+        font-size: 12px;
+      }
+      .pause-banner .pause-head {
+        font-weight: 700;
+        color: var(--danger);
+        margin-bottom: 3px;
+      }
+      .plan-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 6px;
+        font-size: 12px;
+      }
+      .plan-block {
+        padding: 7px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+      }
+      .plan-block .pb-title {
+        font-weight: 600;
+        margin-bottom: 3px;
+      }
+      .policy-note {
+        margin-top: 5px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .warn-cost {
+        font-size: 11px;
+        color: var(--danger);
+        font-weight: 600;
+      }
+      .form-row {
+        display: flex;
+        gap: 6px;
+        margin: 6px 0;
+      }
+      select,
+      input {
+        flex: 1;
+        min-width: 0;
+        padding: 5px 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text);
+        font-size: 12px;
+      }
+      .btns {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      button {
+        padding: 5px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+      }
+      button.danger {
+        background: var(--danger);
+        border-color: var(--danger);
+        color: #fff;
+      }
+      button.linkish {
+        padding: 3px 7px;
+        font-size: 11px;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .confirm-box {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 7px;
+        background: var(--warn-bg);
+        border: 1px solid var(--warn);
+        font-size: 12px;
+      }
+      .logs-list {
+        max-height: 185px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .log-item {
+        font-size: 11.5px;
+        padding: 4px 6px;
+        border-radius: 5px;
+        word-break: break-word;
+      }
+      .log-item .t {
+        color: var(--muted);
+        font-family: ui-monospace, Consolas, monospace;
+        margin-right: 5px;
+      }
+      .log-item.destructive {
+        background: var(--danger-bg);
+        border-left: 3px solid var(--danger);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .log-item.success {
+        background: var(--ok-bg);
+        border-left: 3px solid var(--ok);
+      }
+      .log-item.warn {
+        background: var(--warn-bg);
+        border-left: 3px solid var(--warn);
+      }
+      .empty-log {
+        color: var(--muted);
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div>
+        <span class="title">Colab Studio GPU Grabber</span>
+        <span class="ver" id="verText"></span>
+      </div>
+      <div class="header-actions">
+        <button id="btnAbout" class="linkish">它会做什么</button>
+        <button id="btnOptions" class="linkish">设置</button>
+        <button id="btnReconnect" class="linkish">重连</button>
+      </div>
+    </div>
+
+    <!-- 1. 现在在做什么 -->
+    <div class="card">
+      <div class="card-title">
+        <span>现在在做什么</span>
+        <span id="wsPill" class="pill">-</span>
+      </div>
+
+      <div id="standbySection">
+        <div id="standbyBox" class="standby-box">正在读取状态...</div>
+      </div>
+
+      <div id="timelineSection" style="display: none">
+        <div id="timeline" class="timeline"></div>
+        <div id="pauseBanner" class="pause-banner" style="display: none">
+          <div id="pauseHead" class="pause-head">已暂停</div>
+          <div id="pauseText"></div>
+          <div id="pauseActions" class="btns" style="margin-top: 6px"></div>
+        </div>
+        <div class="btns" id="activeControls" style="margin-top: 8px">
+          <button id="btnStopActive" class="danger">停止本次抢卡</button>
+        </div>
+      </div>
+
+      <div class="meta-row">
+        <span>账号：<strong id="accountText">-</strong></span>
+        <span>近 1 小时尝试：<strong id="rateText">0 / 6</strong></span>
+      </div>
+    </div>
+
+    <!-- 2. 本次计划与扩展安全限制 -->
+    <div class="card" id="planCard" style="display: none">
+      <div class="card-title">
+        <span>本次计划与安全限制</span>
+        <span id="planBadge" class="pill">执行中</span>
+      </div>
+      <div class="plan-grid">
+        <div class="plan-block">
+          <div class="pb-title">本次 Colab Studio 要求</div>
+          <div id="serverPlanText">-</div>
+        </div>
+        <div class="plan-block">
+          <div class="pb-title">扩展自身的安全限制</div>
+          <div id="localLimitText">-</div>
+          <div id="policyAdjustedNote" class="policy-note" style="display: none"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. 手动测试（带算力点警告与二次确认） -->
+    <div class="card">
+      <div class="card-title">
+        <span>手动测试</span>
+        <span class="warn-cost">会真实消耗 Colab 算力点</span>
+      </div>
+      <div class="form-row">
+        <select id="selectTier" title="网页端点选档位">
+          <option value="H100">点选：H100</option>
+          <option value="A100">点选：A100</option>
+          <option value="G4">点选：G4</option>
+          <option value="L4">点选：L4</option>
+          <option value="T4">点选：T4</option>
+        </select>
+        <input id="acceptList" value="H100,A100,G4" title="可接受 GPU（逗号分隔）" placeholder="可接受：H100,A100,G4" />
+      </div>
+      <div class="form-row">
+        <input id="maxRounds" type="number" min="1" max="3" value="1" title="测试轮次" />
+        <input id="intervalS" type="number" min="180" max="1800" value="300" title="轮间冷却（秒）" />
+      </div>
+      <div class="btns">
+        <button id="btnManualStart" class="primary">手动开始测试</button>
+        <button id="btnManualRelease">断开并删除运行时</button>
+      </div>
+      <div id="confirmBox" class="confirm-box" style="display: none">
+        <div id="confirmText"></div>
+        <div class="btns" style="margin-top: 6px">
+          <button id="btnConfirmYes" class="danger">确认执行</button>
+          <button id="btnConfirmNo">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. 操作记录（最近 200 条，人话 + 破坏性高亮 + 可清空） -->
+    <div class="card">
+      <div class="card-title">
+        <span>操作记录（最近 <span id="logCount">0</span> / 200 条）</span>
+        <button id="btnClearLogs" class="linkish">清空</button>
+      </div>
+      <div id="logsList" class="logs-list">
+        <div class="empty-log">暂无操作记录</div>
+      </div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

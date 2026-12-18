@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="400" rx="16" fill="url(#bg)"/>
+
+  <text x="36" y="42" fill="#f8fafc" font-size="18" font-weight="700">Colab Studio Architecture</text>
+  <text x="36" y="64" fill="#94a3b8" font-size="12">One-way control from self-hosted server · In-memory Jupyter Comm pipeline · Persistent local gallery</text>
+
+  <!-- Browser -->
+  <rect x="36" y="110" width="180" height="170" rx="12" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <rect x="36" y="110" width="180" height="32" rx="12" fill="url(#blue)"/>
+  <text x="126" y="131" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="600">Web Browser</text>
+  <text x="52" y="168" fill="#e2e8f0" font-size="12">• React + Ant Design UI</text>
+  <text x="52" y="192" fill="#e2e8f0" font-size="12">• Text2Img &amp; Multi-Ref Edit</text>
+  <text x="52" y="216" fill="#e2e8f0" font-size="12">• Live SSE 6-Stage Progress</text>
+  <text x="52" y="240" fill="#e2e8f0" font-size="12">• Multi-User Gallery &amp; /admin</text>
+  <text x="52" y="264" fill="#94a3b8" font-size="11">HTTPS / SSE</text>
+
+  <!-- Self-hosted Server -->
+  <rect x="276" y="96" width="270" height="200" rx="12" fill="#1e293b" stroke="#fb7185" stroke-width="1.5"/>
+  <rect x="276" y="96" width="270" height="32" rx="12" fill="url(#accent)"/>
+  <text x="411" y="117" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="600">Self-Hosted Server (Docker)</text>
+  <text x="294" y="152" fill="#f8fafc" font-size="12" font-weight="600">FastAPI + SQLite + Local Storage</text>
+  <text x="294" y="176" fill="#cbd5e1" font-size="11.5">• Round-robin multi-user job queue</text>
+  <text x="294" y="198" fill="#cbd5e1" font-size="11.5">• GPU preference rotation &amp; web adopt</text>
+  <text x="294" y="220" fill="#cbd5e1" font-size="11.5">• Tiered idle auto-stop &amp; keepalive</text>
+  <text x="294" y="242" fill="#cbd5e1" font-size="11.5">• Full PNG + WebP thumbs + edit chain</text>
+  <text x="294" y="264" fill="#cbd5e1" font-size="11.5">• Isolated COLAB_STUDIO_HOME data</text>
+  <text x="294" y="284" fill="#94a3b8" font-size="11">Never exposes server back to Colab</text>
+
+  <!-- Colab GPU Runtime -->
+  <rect x="626" y="96" width="298" height="142" rx="12" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+  <rect x="626" y="96" width="298" height="32" rx="12" fill="url(#amber)"/>
+  <text x="775" y="117" text-anchor="middle" fill="#111827" font-size="13" font-weight="700">Google Colab GPU Runtime</text>
+  <text x="644" y="152" fill="#f8fafc" font-size="12" font-weight="600">worker/gen.py (Resident Kernel Daemon)</text>
+  <text x="644" y="174" fill="#cbd5e1" font-size="11.5">• SDXL / Pony + Qwen-Image-2.1 (FP8 / BF16)</text>
+  <text x="644" y="196" fill="#cbd5e1" font-size="11.5">• Dual-model VRAM resident (&gt;=60GB) / CPU swap</text>
+  <text x="644" y="218" fill="#cbd5e1" font-size="11.5">• Tokens &amp; ref images stay in RAM, never on disk</text>
+
+  <!-- Model Storage -->
+  <rect x="626" y="268" width="298" height="92" rx="12" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+  <text x="644" y="294" fill="#f8fafc" font-size="12.5" font-weight="600">Model Sources (On-Demand Pull)</text>
+  <text x="644" y="318" fill="#cbd5e1" font-size="11.5">• Hugging Face Hub (direct single-file / diffusers)</text>
+  <text x="644" y="340" fill="#cbd5e1" font-size="11.5">• Google Drive v3 API (8-stream Range download)</text>
+
+  <!-- Arrows -->
+  <line x1="216" y1="195" x2="274" y2="195" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <text x="245" y="185" text-anchor="middle" fill="#94a3b8" font-size="10.5">HTTPS / SSE</text>
+
+  <line x1="546" y1="168" x2="624" y2="168" stroke="#fb7185" stroke-width="2" marker-end="url(#arrow-accent)" marker-start="url(#arrow-accent)"/>
+  <text x="585" y="152" text-anchor="middle" fill="#fda4af" font-size="10.5">Jupyter WS</text>
+  <text x="585" y="185" text-anchor="middle" fill="#fda4af" font-size="10">+ Comm / CLI</text>
+
+  <line x1="775" y1="268" x2="775" y2="240" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="845" y="257" text-anchor="middle" fill="#94a3b8" font-size="10.5">Weights Pull</text>
+
+  <!-- Footer legend -->
+  <rect x="36" y="328" width="510" height="36" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+  <text x="52" y="350" fill="#94a3b8" font-size="11.5">Lifecycle: Queue Job → Start/Adopt GPU → Warm Kernel Pipeline → Pull Results → Idle Auto-Stop</text>
+</svg>
