@@ -3,7 +3,9 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeftOutlined,
   BulbOutlined,
+  CameraOutlined,
   DeleteOutlined,
+  HistoryOutlined,
   LogoutOutlined,
   PictureOutlined,
   RedoOutlined,
@@ -18,7 +20,9 @@ import {
 import {
   Button,
   Card,
+  Descriptions,
   Empty,
+  Modal,
   Pagination,
   Popconfirm,
   Select,
@@ -38,6 +42,7 @@ import {
   ImageItem,
   JobItem,
   ModelInfo,
+  SessionEventItem,
   UserPreferences,
   api,
 } from "../api";
@@ -49,9 +54,34 @@ import { useApiMessage } from "../feedback";
 const ADMIN_QUERY_KEY = "imgen_admin_query_v1";
 const JOB_PAGE_SIZE = 20;
 const IMAGE_PAGE_SIZE = 24;
+const TIMELINE_PAGE_SIZE = 30;
 
-type AdminTab = "jobs" | "images" | "users";
+type AdminTab = "jobs" | "images" | "users" | "timeline";
 type TimeRangeKey = "all" | "24h" | "7d" | "30d";
+
+const EVENT_TYPE_META: Record<string, { label: string; color: string }> = {
+  ext_connected: { label: "扩展上线", color: "green" },
+  ext_disconnected: { label: "扩展离线", color: "orange" },
+  tab_loaded: { label: "页面加载", color: "cyan" },
+  tab_visibility: { label: "前后台切换", color: "default" },
+  conn_state_changed: { label: "连接态变化", color: "blue" },
+  inactivity_prompt: { label: "无活动提示", color: "volcano" },
+  captcha_prompt: { label: "人机验证", color: "red" },
+  dialog_shown: { label: "对话框出现", color: "gold" },
+  dialog_dismissed: { label: "对话框消失", color: "default" },
+  session_adopted: { label: "会话接管", color: "purple" },
+  session_started: { label: "会话启动", color: "green" },
+  session_stopped: { label: "会话停机", color: "default" },
+  session_lost: { label: "会话意外丢失", color: "red" },
+  kernel_disconnected: { label: "内核长连断开", color: "orange" },
+  keepalive_failed: { label: "保活失败", color: "volcano" },
+};
+
+const SEVERITY_TAG: Record<string, { label: string; color: string }> = {
+  info: { label: "信息", color: "default" },
+  warning: { label: "警告", color: "warning" },
+  error: { label: "错误", color: "error" },
+};
 
 interface Props {
   currentUser: CurrentUser;
@@ -136,7 +166,7 @@ export function AdminPage({
 
   const tabRaw = searchParams.get("tab") || "jobs";
   const activeTab: AdminTab =
-    tabRaw === "images" || tabRaw === "users" ? tabRaw : "jobs";
+    tabRaw === "images" || tabRaw === "users" || tabRaw === "timeline" ? tabRaw : "jobs";
   const filterOwner = searchParams.get("owner") || "";
   const filterStatus = searchParams.get("status") || "";
   const filterModel = searchParams.get("model") || "";
@@ -145,6 +175,10 @@ export function AdminPage({
     rangeRaw === "24h" || rangeRaw === "7d" || rangeRaw === "30d" ? rangeRaw : "all";
   const jobPage = Math.max(1, Number(searchParams.get("page") || "1") || 1);
   const imgPage = Math.max(1, Number(searchParams.get("imgPage") || "1") || 1);
+  const filterEvSource = searchParams.get("evSource") || "";
+  const filterEvType = searchParams.get("evType") || "";
+  const filterEvSeverity = searchParams.get("evSeverity") || "";
+  const tlPage = Math.max(1, Number(searchParams.get("tlPage") || "1") || 1);
 
   const updateParams = useCallback(
     (patch: Record<string, string | null>, resetSaved = false) => {
@@ -192,6 +226,11 @@ export function AdminPage({
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
   const [detailData, setDetailData] = useState<ImageDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  const [events, setEvents] = useState<SessionEventItem[]>([]);
+  const [eventsTotal, setEventsTotal] = useState(0);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [viewingEvent, setViewingEvent] = useState<SessionEventItem | null>(null);
 
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -246,6 +285,26 @@ export function AdminPage({
     }
   }, [filterOwner, filterModel, imgPage, showApiError]);
 
+  const loadEvents = useCallback(async () => {
+    setEventsLoading(true);
+    try {
+      const res = await api.adminSessionEvents({
+        source: filterEvSource || undefined,
+        event_type: filterEvType || undefined,
+        severity: filterEvSeverity || undefined,
+        since: rangeToSinceIso(filterRange),
+        limit: TIMELINE_PAGE_SIZE,
+        offset: (tlPage - 1) * TIMELINE_PAGE_SIZE,
+      });
+      setEvents(res.items);
+      setEventsTotal(res.total);
+    } catch (err) {
+      showApiError(err, "加载会话时间线失败");
+    } finally {
+      setEventsLoading(false);
+    }
+  }, [filterEvSource, filterEvType, filterEvSeverity, filterRange, tlPage, showApiError]);
+
   useEffect(() => {
     void loadModelsAndUsers();
   }, [loadModelsAndUsers]);
@@ -253,8 +312,9 @@ export function AdminPage({
   useEffect(() => {
     if (activeTab === "jobs") void loadJobs();
     else if (activeTab === "images") void loadImages();
+    else if (activeTab === "timeline") void loadEvents();
     else void loadModelsAndUsers();
-  }, [activeTab, loadJobs, loadImages, loadModelsAndUsers]);
+  }, [activeTab, loadJobs, loadImages, loadEvents, loadModelsAndUsers]);
 
   // 复用现有 SSE（scope=all），实时同步全员任务状态
   const loadJobsRef = useRef(loadJobs);
@@ -652,7 +712,139 @@ export function AdminPage({
     },
   ];
 
+  const eventColumns: ColumnsType<SessionEventItem> = [
+    {
+      title: "发生时间",
+      dataIndex: "occurred_at",
+      key: "occurred_at",
+      width: 145,
+      render: (ts: string) => <span style={{ fontSize: 12 }}>{formatTime(ts)}</span>,
+    },
+    {
+      title: "来源",
+      dataIndex: "source",
+      key: "source",
+      width: 78,
+      render: (src: string) => (
+        <Tag color={src === "extension" ? "geekblue" : "purple"} style={{ margin: 0 }}>
+          {src === "extension" ? "扩展" : "服务端"}
+        </Tag>
+      ),
+    },
+    {
+      title: "类型",
+      dataIndex: "event_type",
+      key: "event_type",
+      width: 122,
+      render: (et: string) => {
+        const meta = EVENT_TYPE_META[et] || { label: et, color: "default" };
+        return (
+          <Tag color={meta.color} style={{ margin: 0 }}>
+            {meta.label}
+          </Tag>
+        );
+      },
+    },
+    {
+      title: "级别",
+      dataIndex: "severity",
+      key: "severity",
+      width: 68,
+      render: (sev: string) => {
+        const meta = SEVERITY_TAG[sev] || { label: sev, color: "default" };
+        return (
+          <Tag color={meta.color} style={{ margin: 0 }}>
+            {meta.label}
+          </Tag>
+        );
+      },
+    },
+    {
+      title: "GPU / 状态",
+      key: "gpu_state",
+      width: 165,
+      render: (_, record) => (
+        <Space size={4} wrap>
+          {record.gpu && (
+            <Tag color="cyan" style={{ margin: 0 }}>
+              {record.gpu}
+            </Tag>
+          )}
+          {record.conn_state && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {record.conn_state}
+            </Typography.Text>
+          )}
+          {record.tab_visible !== null && (
+            <Tag style={{ margin: 0, fontSize: 11 }}>
+              {record.tab_visible ? "前台" : "后台"}
+            </Tag>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: "摘要与文本片段",
+      key: "summary",
+      render: (_, record) => (
+        <Space direction="vertical" size={2} style={{ maxWidth: 440 }}>
+          <Typography.Text style={{ fontSize: 13 }}>{record.summary || "-"}</Typography.Text>
+          {record.detail_text && (
+            <Typography.Text
+              type="secondary"
+              ellipsis={{ tooltip: record.detail_text }}
+              style={{ fontSize: 12, maxWidth: 440 }}
+            >
+              {record.detail_text}
+            </Typography.Text>
+          )}
+          {!record.has_screenshot && record.screenshot_note && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              无截图：{record.screenshot_note}
+            </Typography.Text>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: "证据",
+      key: "evidence",
+      width: 110,
+      render: (_, record) => (
+        <Space size={6}>
+          {record.has_screenshot && (
+            <img
+              src={`/api/admin/session-events/${encodeURIComponent(record.id)}/screenshot`}
+              alt="事件截图"
+              onClick={() => setViewingEvent(record)}
+              style={{
+                width: 44,
+                height: 28,
+                objectFit: "cover",
+                borderRadius: 4,
+                cursor: "pointer",
+                border: "1px solid var(--border-color, #333)",
+              }}
+            />
+          )}
+          <Button
+            size="small"
+            type="link"
+            icon={record.has_screenshot ? <CameraOutlined /> : undefined}
+            style={{ padding: "0 4px" }}
+            onClick={() => setViewingEvent(record)}
+          >
+            详情
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+
   const hasFilters = Boolean(filterOwner || filterStatus || filterModel || filterRange !== "all");
+  const hasTimelineFilters = Boolean(
+    filterEvSource || filterEvType || filterEvSeverity || filterRange !== "all"
+  );
 
   const selectedImage =
     detailData?.image || images.find((i) => i.id === selectedImageId) || null;
@@ -928,6 +1120,109 @@ export function AdminPage({
                   />
                 ),
               },
+              {
+                key: "timeline",
+                label: (
+                  <span>
+                    <HistoryOutlined /> 会话时间线{eventsTotal > 0 ? `（${eventsTotal}）` : ""}
+                  </span>
+                ),
+                children: (
+                  <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+                    <Space wrap>
+                      <Select
+                        allowClear
+                        placeholder="按来源筛选"
+                        style={{ width: 130 }}
+                        value={filterEvSource || undefined}
+                        options={[
+                          { value: "extension", label: "扩展观测" },
+                          { value: "server", label: "服务端事件" },
+                        ]}
+                        onChange={(v) => updateParams({ evSource: v || null, tlPage: "1" })}
+                      />
+                      <Select
+                        allowClear
+                        placeholder="按事件类型筛选"
+                        style={{ width: 170 }}
+                        value={filterEvType || undefined}
+                        options={Object.entries(EVENT_TYPE_META).map(([k, v]) => ({
+                          value: k,
+                          label: v.label,
+                        }))}
+                        onChange={(v) => updateParams({ evType: v || null, tlPage: "1" })}
+                      />
+                      <Select
+                        allowClear
+                        placeholder="按级别筛选"
+                        style={{ width: 120 }}
+                        value={filterEvSeverity || undefined}
+                        options={[
+                          { value: "info", label: "信息" },
+                          { value: "warning", label: "警告" },
+                          { value: "error", label: "错误" },
+                        ]}
+                        onChange={(v) => updateParams({ evSeverity: v || null, tlPage: "1" })}
+                      />
+                      <Select
+                        style={{ width: 130 }}
+                        value={filterRange}
+                        options={[
+                          { value: "all", label: "全部时间" },
+                          { value: "24h", label: "近 24 小时" },
+                          { value: "7d", label: "近 7 天" },
+                          { value: "30d", label: "近 30 天" },
+                        ]}
+                        onChange={(v) =>
+                          updateParams({ range: v === "all" ? null : v, tlPage: "1" })
+                        }
+                      />
+                      <Button icon={<ReloadOutlined />} onClick={() => void loadEvents()}>
+                        刷新
+                      </Button>
+                      {hasTimelineFilters && (
+                        <Button
+                          onClick={() =>
+                            updateParams(
+                              {
+                                evSource: null,
+                                evType: null,
+                                evSeverity: null,
+                                range: null,
+                                tlPage: null,
+                              },
+                              true
+                            )
+                          }
+                        >
+                          清除筛选
+                        </Button>
+                      )}
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        合并展示扩展常态观测与服务端会话事件（只观测、不干预，自动保留 30 天）
+                      </Typography.Text>
+                    </Space>
+
+                    <Table
+                      rowKey="id"
+                      size="small"
+                      loading={eventsLoading}
+                      columns={eventColumns}
+                      dataSource={events}
+                      scroll={{ x: 1080 }}
+                      locale={{ emptyText: "暂无会话观测事件" }}
+                      pagination={{
+                        current: tlPage,
+                        pageSize: TIMELINE_PAGE_SIZE,
+                        total: eventsTotal,
+                        showSizeChanger: false,
+                        showTotal: (t) => `共 ${t} 条事件`,
+                        onChange: (p) => updateParams({ tlPage: String(p) }),
+                      }}
+                    />
+                  </Space>
+                ),
+              },
             ]}
           />
         </Card>
@@ -948,6 +1243,81 @@ export function AdminPage({
         onSelectImage={(id) => void openImageDetail(id)}
         onDelete={handleDeleteImage}
       />
+
+      <Modal
+        open={Boolean(viewingEvent)}
+        onCancel={() => setViewingEvent(null)}
+        footer={null}
+        width={920}
+        destroyOnClose
+        title={
+          viewingEvent
+            ? `${EVENT_TYPE_META[viewingEvent.event_type]?.label || viewingEvent.event_type} · ${formatTime(viewingEvent.occurred_at)}`
+            : "事件详情"
+        }
+      >
+        {viewingEvent && (
+          <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+            {viewingEvent.has_screenshot ? (
+              <img
+                src={`/api/admin/session-events/${encodeURIComponent(viewingEvent.id)}/screenshot`}
+                alt="事件现场截图"
+                style={{
+                  width: "100%",
+                  maxHeight: "55vh",
+                  objectFit: "contain",
+                  borderRadius: 8,
+                  border: "1px solid var(--border-color, #333)",
+                }}
+              />
+            ) : (
+              viewingEvent.screenshot_note && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  未采集截图（原因：{viewingEvent.screenshot_note}）
+                </Typography.Text>
+              )
+            )}
+            <Descriptions size="small" column={2} bordered>
+              <Descriptions.Item label="来源">
+                {viewingEvent.source === "extension" ? "扩展观测" : "服务端"}
+              </Descriptions.Item>
+              <Descriptions.Item label="级别">
+                {SEVERITY_TAG[viewingEvent.severity]?.label || viewingEvent.severity}
+              </Descriptions.Item>
+              <Descriptions.Item label="发生时间">{viewingEvent.occurred_at}</Descriptions.Item>
+              <Descriptions.Item label="入库时间">{viewingEvent.received_at}</Descriptions.Item>
+              <Descriptions.Item label="GPU">{viewingEvent.gpu || "-"}</Descriptions.Item>
+              <Descriptions.Item label="Endpoint">{viewingEvent.endpoint || "-"}</Descriptions.Item>
+              <Descriptions.Item label="连接状态">{viewingEvent.conn_state || "-"}</Descriptions.Item>
+              <Descriptions.Item label="标签页可见/激活">
+                {viewingEvent.tab_visible === null ? "-" : viewingEvent.tab_visible ? "可见" : "隐藏"}
+                {" / "}
+                {viewingEvent.tab_active === null ? "-" : viewingEvent.tab_active ? "激活" : "非激活"}
+              </Descriptions.Item>
+              <Descriptions.Item label="摘要" span={2}>
+                {viewingEvent.summary || "-"}
+              </Descriptions.Item>
+              {viewingEvent.detail_text && (
+                <Descriptions.Item label="页面文本 / 详情" span={2}>
+                  <Typography.Paragraph
+                    copyable
+                    style={{ marginBottom: 0, whiteSpace: "pre-wrap", maxHeight: 200, overflowY: "auto" }}
+                  >
+                    {viewingEvent.detail_text}
+                  </Typography.Paragraph>
+                </Descriptions.Item>
+              )}
+              {viewingEvent.meta && Object.keys(viewingEvent.meta).length > 0 && (
+                <Descriptions.Item label="附加元数据" span={2}>
+                  <pre style={{ margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>
+                    {JSON.stringify(viewingEvent.meta, null, 2)}
+                  </pre>
+                </Descriptions.Item>
+              )}
+            </Descriptions>
+          </Space>
+        )}
+      </Modal>
     </div>
   );
 }

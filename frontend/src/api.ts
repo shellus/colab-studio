@@ -183,6 +183,26 @@ export interface AdminUserStat {
   total_gpu_service_sec: number;
 }
 
+export interface SessionEventItem {
+  id: string;
+  source: "extension" | "server" | string;
+  event_type: string;
+  severity: "info" | "warning" | "error" | string;
+  occurred_at: string;
+  received_at: string;
+  gpu: string | null;
+  endpoint: string | null;
+  conn_state: string | null;
+  tab_visible: boolean | null;
+  tab_active: boolean | null;
+  summary: string;
+  detail_text: string;
+  screenshot_path: string | null;
+  screenshot_note: string | null;
+  has_screenshot: boolean;
+  meta: Record<string, unknown>;
+}
+
 export type AspectOption = "portrait" | "square" | "landscape";
 
 export function dimsToAspect(width: number, height: number): AspectOption {
@@ -440,4 +460,27 @@ export const api = {
     request<ImageDetailResponse>(`/api/admin/images/${encodeURIComponent(id)}`),
   adminDeleteImage: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/images/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  adminSessionEvents: (
+    params: {
+      source?: string;
+      event_type?: string;
+      severity?: string;
+      since?: string;
+      until?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.source) qs.set("source", params.source);
+    if (params.event_type) qs.set("event_type", params.event_type);
+    if (params.severity) qs.set("severity", params.severity);
+    if (params.since) qs.set("since", params.since);
+    if (params.until) qs.set("until", params.until);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset) qs.set("offset", String(params.offset));
+    return request<{ items: SessionEventItem[]; total: number; limit: number; offset: number }>(
+      `/api/admin/session-events?${qs.toString()}`
+    );
+  },
 };

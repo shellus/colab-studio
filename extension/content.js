@@ -371,8 +371,52 @@
     return uniq;
   }
 
+  const INACTIVITY_TEXT_RE =
+    /是否仍在使用|您还在吗|长时间未活动|因不活动|不活动.*断开|已因不活动|are you still there|still there\?|due to inactivity|idle timeout|disconnected.*inactiv|runtime.*inactiv/i;
+
   const CAPTCHA_TEXT_RE =
-    /captcha|recaptcha|机器人|robot|人机验证|请证明您不是|证明你不是|verify you are human|verify it'?s you|not a robot|是否仍在使用|您还在吗|are you still there|异常流量|unusual traffic|security check|安全验证/i;
+    /captcha|recaptcha|机器人|robot|人机验证|请证明您不是|证明你不是|verify you are human|verify it'?s you|not a robot|异常流量|unusual traffic|security check|安全验证/i;
+
+  const DISCONNECT_DIALOG_RE =
+    /运行时已断开|已断开连接|会话已终止|会话已崩溃|runtime disconnected|session crashed|your session crashed|disconnected from runtime|runtime recycled|后端已终止/i;
+
+  function classifyDialog(d) {
+    const text = textOf(d).slice(0, 600);
+    if (!text) return null;
+    if (/^(更改运行时类型|Change runtime type|正在进行的会话|Active sessions)/i.test(text)) return null;
+    if (INACTIVITY_TEXT_RE.test(text)) return { kind: "inactivity", text };
+    if (CAPTCHA_TEXT_RE.test(text)) return { kind: "captcha", text };
+    if (/启用浏览器通知|browser notifications|在“设置”中启用/i.test(text)) return { kind: "benign_notice", text };
+    if (
+      d.classList?.contains("dismiss-runtime-warning") ||
+      /更改运行时属性可能会终止当前会话|Changing runtime attributes may terminate/i.test(text)
+    ) {
+      return { kind: "runtime_warning", text };
+    }
+    if (/太多有效会话|有效会话过多|too many active sessions|terminate other sessions|管理有效会话/i.test(text)) {
+      return { kind: "too_many_sessions", text };
+    }
+    if (/计算单元不足|没有计算单元|out of compute units|insufficient compute units|购买更多计算单元/i.test(text)) {
+      return { kind: "quota", text };
+    }
+    if (
+      /无法连接到\s*GPU|无法连接.*后端|无法分配后端|cannot connect to gpu|can't connect to gpu|不可用|unavailable|not available|没有可用的|out of capacity|暂缺/i.test(
+        text
+      )
+    ) {
+      return { kind: "unavailable", text };
+    }
+    if (/使用限制|用量限制|usage limit|配额|quota exceeded/i.test(text)) {
+      return { kind: "quota", text };
+    }
+    if (DISCONNECT_DIALOG_RE.test(text)) {
+      return { kind: "disconnect_reason", text };
+    }
+    if (/登录|sign in|session expired|会话已过期/i.test(text)) {
+      return { kind: "blocked", text };
+    }
+    return { kind: "unknown", text };
+  }
 
   function detectBlocker() {
     // 1. Dedicated Colab reCAPTCHA dialog component
@@ -402,42 +446,9 @@
     // 4. Active modal dialogs
     const dialogs = activeDialogs();
     for (const d of dialogs) {
-      const text = textOf(d).slice(0, 300);
-      if (!text) continue;
-      if (/^(更改运行时类型|Change runtime type|正在进行的会话|Active sessions)/i.test(text)) continue;
-
-      if (CAPTCHA_TEXT_RE.test(text)) {
-        return { kind: "captcha", text: text.slice(0, 160), el: d };
-      }
-      if (/启用浏览器通知|browser notifications|在“设置”中启用/i.test(text)) {
-        return { kind: "benign_notice", text: text.slice(0, 160), el: d };
-      }
-      if (
-        d.classList?.contains("dismiss-runtime-warning") ||
-        /更改运行时属性可能会终止当前会话|Changing runtime attributes may terminate/i.test(text)
-      ) {
-        return { kind: "runtime_warning", text: text.slice(0, 160), el: d };
-      }
-      if (/太多有效会话|有效会话过多|too many active sessions|terminate other sessions|管理有效会话/i.test(text)) {
-        return { kind: "too_many_sessions", text: text.slice(0, 160), el: d };
-      }
-      if (/计算单元不足|没有计算单元|out of compute units|insufficient compute units|购买更多计算单元/i.test(text)) {
-        return { kind: "quota", text: text.slice(0, 160), el: d };
-      }
-      if (
-        /无法连接到\s*GPU|无法连接.*后端|无法分配后端|cannot connect to gpu|can't connect to gpu|不可用|unavailable|not available|没有可用的|out of capacity|暂缺/i.test(
-          text
-        )
-      ) {
-        return { kind: "unavailable", text: text.slice(0, 160), el: d };
-      }
-      if (/使用限制|用量限制|usage limit|配额|quota exceeded/i.test(text)) {
-        return { kind: "quota", text: text.slice(0, 160), el: d };
-      }
-      if (/登录|sign in|session expired|会话已过期/i.test(text)) {
-        return { kind: "blocked", text: text.slice(0, 160), el: d };
-      }
-      return { kind: "unknown", text: text.slice(0, 160), el: d };
+      const classified = classifyDialog(d);
+      if (!classified) continue;
+      return { kind: classified.kind, text: classified.text.slice(0, 160), el: d };
     }
     return null;
   }
@@ -852,6 +863,240 @@
     }
     return { ok: connState() === "disconnected", via: "menu", detail: "等待断开确认超时" };
   }
+
+  // ---------------- Passive Always-On Page Observer (Read-Only, Never Intervenes) ----------------
+
+  function currentEndpointId() {
+    try {
+      const br = inspectBridge();
+      const id = br?.current?.managedId || br?.net?.lastAssignOk?.managedId || "";
+      return typeof id === "string" ? id.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function collectVisibleDialogsForObserver() {
+    const out = [];
+    const colabRecaptcha = deepAll("colab-recaptcha-dialog").find((el) => onScreen(el, 80, 40));
+    if (colabRecaptcha) {
+      out.push({ kind: "captcha", text: textOf(colabRecaptcha).slice(0, 500) || "Colab reCAPTCHA dialog" });
+    }
+    if (
+      deepAll(
+        'iframe[src*="recaptcha"][src*="bframe"], iframe[src*="recaptcha/enterprise"], iframe[title*="challenge" i], iframe[title*="验证"]'
+      ).some((f) => onScreen(f, 100, 100))
+    ) {
+      out.push({ kind: "captcha", text: "reCAPTCHA challenge iframe" });
+    }
+    for (const d of activeDialogs()) {
+      const c = classifyDialog(d);
+      if (!c) continue;
+      if (!out.some((x) => x.kind === c.kind && x.text.slice(0, 80) === c.text.slice(0, 80))) {
+        out.push({ kind: c.kind, text: c.text.slice(0, 600) });
+      }
+    }
+    return out;
+  }
+
+  function emitObserverEvent(payload) {
+    try {
+      chrome.runtime.sendMessage({
+        target: "imgen-grabber-bg",
+        action: "page_observer_event",
+        url: location.href,
+        occurred_at: new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00"),
+        ...payload,
+      });
+    } catch {}
+  }
+
+  function startPassiveObserver() {
+    let lastConn = null;
+    let lastGpu = "";
+    let lastEndpoint = "";
+    let lastVis = document.visibilityState === "visible";
+    let activeDialogMap = new Map(); // sig -> { kind, text, shownAt }
+    let visDebounceTimer = null;
+    let scanDebounceTimer = null;
+    let initialReported = false;
+
+    const buildContext = () => {
+      const st = connState();
+      const gpu = st === "connected" ? assignedGpu(false) : lastGpu;
+      const ep = currentEndpointId() || lastEndpoint;
+      return {
+        conn_state: st,
+        gpu: gpu || null,
+        endpoint: ep || null,
+        tab_visible: document.visibilityState === "visible",
+      };
+    };
+
+    const runScan = () => {
+      const ctx = buildContext();
+      const st = ctx.conn_state;
+      const curGpu = st === "connected" ? assignedGpu(false) : "";
+      const curEp = currentEndpointId();
+      if (curGpu) lastGpu = curGpu;
+      if (curEp) lastEndpoint = curEp;
+
+      // 1. 首次就绪上报 tab_loaded
+      if (!initialReported) {
+        initialReported = true;
+        lastConn = st;
+        emitObserverEvent({
+          event_type: "tab_loaded",
+          severity: "info",
+          conn_state: st,
+          gpu: curGpu || null,
+          endpoint: curEp || null,
+          tab_visible: ctx.tab_visible,
+          summary: `专用 Notebook 页面已加载（连接态: ${st}${curGpu ? `, GPU: ${curGpu}` : ""}）`,
+          detail_text: connBtnVisibleText().slice(0, 300),
+          capture_screenshot: true,
+          meta: { account: detectAccountEmail() || null, ready: Boolean(document.querySelector("colab-connect-button")) },
+        });
+      } else if (lastConn !== null && st !== lastConn) {
+        // 2. 连接状态变化
+        const prev = lastConn;
+        lastConn = st;
+        const dropped = prev === "connected" && st === "disconnected";
+        emitObserverEvent({
+          event_type: "conn_state_changed",
+          severity: dropped ? "warning" : "info",
+          conn_state: st,
+          gpu: (st === "connected" ? curGpu : lastGpu) || null,
+          endpoint: (curEp || lastEndpoint) || null,
+          tab_visible: ctx.tab_visible,
+          summary: dropped
+            ? `Colab 网页连接断开（${lastGpu || "GPU"}: ${prev} → ${st}）`
+            : `Colab 连接状态变更：${prev} → ${st}${curGpu ? `（${curGpu}）` : ""}`,
+          detail_text: connText().slice(0, 500),
+          capture_screenshot: dropped,
+          meta: { prev_state: prev, next_state: st },
+        });
+      }
+
+      // 3. 对话框出现与消失观测（只读，绝不点击关闭或确认）
+      const visibleDialogs = collectVisibleDialogsForObserver();
+      const nextMap = new Map();
+      const nowMs = Date.now();
+
+      for (const dlg of visibleDialogs) {
+        const sig = `${dlg.kind}:${dlg.text.slice(0, 80)}`;
+        nextMap.set(sig, dlg);
+        if (!activeDialogMap.has(sig)) {
+          activeDialogMap.set(sig, { ...dlg, shownAt: nowMs });
+          let etype = "dialog_shown";
+          let sev = "warning";
+          let summary = `出现对话框（${dlg.kind}）`;
+          if (dlg.kind === "inactivity") {
+            etype = "inactivity_prompt";
+            sev = "warning";
+            summary = "检测到 Colab 无活动/仍在使用提示（仅观测，未干预）";
+          } else if (dlg.kind === "captcha") {
+            etype = "captcha_prompt";
+            sev = "warning";
+            summary = "检测到 Colab 人机验证弹窗";
+          } else if (dlg.kind === "benign_notice") {
+            sev = "info";
+            summary = "出现通知提示对话框";
+          } else if (dlg.kind === "disconnect_reason") {
+            sev = "error";
+            summary = "检测到 Colab 断开/终止提示对话框";
+          }
+          emitObserverEvent({
+            event_type: etype,
+            severity: sev,
+            conn_state: st,
+            gpu: (curGpu || lastGpu) || null,
+            endpoint: (curEp || lastEndpoint) || null,
+            tab_visible: ctx.tab_visible,
+            summary,
+            detail_text: dlg.text,
+            capture_screenshot: true,
+            meta: { dialog_kind: dlg.kind },
+          });
+        }
+      }
+
+      for (const [sig, prevDlg] of Array.from(activeDialogMap.entries())) {
+        if (!nextMap.has(sig)) {
+          activeDialogMap.delete(sig);
+          const durS = Math.max(0, Math.round((nowMs - prevDlg.shownAt) / 1000));
+          emitObserverEvent({
+            event_type: "dialog_dismissed",
+            severity: "info",
+            conn_state: st,
+            gpu: (curGpu || lastGpu) || null,
+            endpoint: (curEp || lastEndpoint) || null,
+            tab_visible: ctx.tab_visible,
+            summary: `对话框已消失（${prevDlg.kind}，持续 ${durS}s）`,
+            detail_text: prevDlg.text.slice(0, 300),
+            capture_screenshot: false,
+            meta: { dialog_kind: prevDlg.kind, duration_s: durS },
+          });
+        }
+      }
+    };
+
+    const scheduleScan = () => {
+      if (scanDebounceTimer) return;
+      scanDebounceTimer = setTimeout(() => {
+        scanDebounceTimer = null;
+        try {
+          runScan();
+        } catch {}
+      }, 600);
+    };
+
+    document.addEventListener("visibilitychange", () => {
+      const vis = document.visibilityState === "visible";
+      if (vis === lastVis) return;
+      if (visDebounceTimer) clearTimeout(visDebounceTimer);
+      visDebounceTimer = setTimeout(() => {
+        visDebounceTimer = null;
+        const curVis = document.visibilityState === "visible";
+        if (curVis === lastVis) return;
+        lastVis = curVis;
+        const ctx = buildContext();
+        emitObserverEvent({
+          event_type: "tab_visibility",
+          severity: "info",
+          conn_state: ctx.conn_state,
+          gpu: ctx.gpu,
+          endpoint: ctx.endpoint,
+          tab_visible: curVis,
+          summary: curVis ? "专用 Notebook 标签页切回前台可见" : "专用 Notebook 标签页进入后台隐藏",
+          detail_text: "",
+          capture_screenshot: false,
+          meta: { visibility_state: document.visibilityState },
+        });
+      }, 2000);
+    });
+
+    try {
+      const mo = new MutationObserver(() => scheduleScan());
+      if (document.body) {
+        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "aria-hidden", "class"] });
+      }
+    } catch {}
+
+    // 初次延迟 3s 等待 Colab DOM 渲染完毕后上报，之后每 5s 轻量轮询状态
+    setTimeout(() => {
+      try {
+        runScan();
+      } catch {}
+    }, 3000);
+    setInterval(() => {
+      try {
+        runScan();
+      } catch {}
+    }, 5000);
+  }
+
+  startPassiveObserver();
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || msg.target !== "imgen-grabber-content") return false;

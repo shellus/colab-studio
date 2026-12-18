@@ -43,7 +43,12 @@ def create_app(
     db = Database(app_cfg.db_path)
     colab = colab_client or ColabClient(app_cfg)
     app_notifier = notifier or Notifier(app_cfg)
-    grabber = GrabberHub(app_cfg, notifier=app_notifier)
+    grabber = GrabberHub(
+        app_cfg,
+        notifier=app_notifier,
+        db=db,
+        screenshots_dir=app_cfg.session_events_path,
+    )
     manager = InstanceManager(app_cfg, db, colab, grabber=grabber, kernel=kernel_client, notifier=app_notifier)
 
     @asynccontextmanager
@@ -495,6 +500,47 @@ def create_app(
         (app.state.config.thumbs_path / img["thumb_path"]).unlink(missing_ok=True)
         app.state.manager._audit_admin_action(user.username, target_owner, "delete", "image", image_id)
         return {"ok": True}
+
+    @app.get("/api/admin/session-events")
+    async def admin_list_session_events(
+        source: Optional[str] = Query(default=None),
+        event_type: Optional[str] = Query(default=None),
+        severity: Optional[str] = Query(default=None),
+        since: Optional[str] = Query(default=None),
+        until: Optional[str] = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        _user: UserConfig = Depends(require_admin),
+    ):
+        items, total = app.state.db.list_session_events(
+            source=source or None,
+            event_type=event_type or None,
+            severity=severity or None,
+            since=since or None,
+            until=until or None,
+            limit=limit,
+            offset=offset,
+        )
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    @app.get("/api/admin/session-events/{event_id}/screenshot")
+    async def admin_get_session_event_screenshot(
+        event_id: str,
+        _user: UserConfig = Depends(require_admin),
+    ):
+        ev = app.state.db.get_session_event(event_id)
+        if not ev or not ev.get("screenshot_path"):
+            raise HTTPException(status_code=404, detail="该事件无截图或已被清理")
+        fpath = app.state.config.session_events_path / str(ev["screenshot_path"])
+        if not fpath.exists():
+            raise HTTPException(status_code=404, detail="截图文件缺失")
+        suffix = fpath.suffix.lower()
+        media_type = "image/png" if suffix == ".png" else ("image/webp" if suffix == ".webp" else "image/jpeg")
+        return FileResponse(
+            fpath,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
 
     dist_dir = PROJECT_ROOT / "frontend" / "dist"
     if (dist_dir / "assets").exists():

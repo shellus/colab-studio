@@ -50,6 +50,14 @@ extension/
 
 协议规范见 [grabber-protocol.md](../docs/grabber-protocol.md)。
 
+## 常态被动观测与取证（v1.3+）
+
+除按需抢卡外，扩展还会常驻被动观测专用 Notebook 标签页的状态变化，并将事件经 `/api/grabber/ws` 回传服务端存档（管理员可在 `/admin?tab=timeline` 查看）：
+
+- **只观测，不干预**：绝不为保活模拟用户活动，绝不自动点击“是否仍在使用 / Are you still there / 重新连接”等按钮，也绝不强切浏览器窗口焦点。
+- **观测内容**：页面加载/重载、前后台可见性变化、运行时连接态变化（已连接/分配中/断开）、对话框出现与消失及其文本（将“无活动/仍在使用”提示独立识别为 `inactivity_prompt`，与 `captcha_prompt` 区分）。
+- **取证与离线缓冲**：异常事件在标签页处于前台激活状态时附带 JPEG 截图（`captureVisibleTab`），若处于后台则自动降级为无截图并记录原因；扩展离线期间事件暂存在 `chrome.storage.local`（最多 100 条），重连后批量补传并在收到服务端 `event_ack` 后清理。
+
 ## 参考来源与许可证
 
 Colab 页面 Shadow DOM 交互、RPC 旁路观测（`GetUserInfo` / `CreateAssignment` / `GetAssignment` / `/api/colab/resources`）与安全释放思路参考并改写自开源项目：

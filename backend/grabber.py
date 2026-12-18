@@ -7,12 +7,14 @@ import logging
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .colab import JobCancelledError
 from .config import AppConfig
+from .db import Database
 
 logger = logging.getLogger("colab_studio.grabber")
 
@@ -63,9 +65,17 @@ def format_grabber_progress_detail(
 class GrabberHub:
     """管理浏览器抢卡扩展（grabber）的唯一 WebSocket 连接与抢卡请求生命周期。"""
 
-    def __init__(self, cfg: AppConfig, notifier: Optional[Any] = None):
+    def __init__(
+        self,
+        cfg: AppConfig,
+        notifier: Optional[Any] = None,
+        db: Optional[Database] = None,
+        screenshots_dir: Optional[Path] = None,
+    ):
         self.cfg = cfg
         self.notifier = notifier
+        self.db = db
+        self.screenshots_dir = screenshots_dir or cfg.session_events_path
         self.server_version = SERVER_VERSION
         self._hello_timeout_s: float = 5.0
         self._ping_interval_s: float = 30.0
@@ -186,6 +196,11 @@ class GrabberHub:
             self._version or "-",
             self._account or "-",
         )
+        self._record_ext_lifecycle(
+            "ext_connected",
+            f"扩展已上线（版本 {self._version or '未知'}）",
+            meta={"version": self._version, "account": self._account},
+        )
         self._emit_change()
         await self._send_json(ws, {"type": "hello_ok", "server_version": self.server_version})
 
@@ -231,12 +246,101 @@ class GrabberHub:
                     self._connected_at = None
                     self._offline_since = time.monotonic()
                     logger.info("grabber 扩展已离线")
+                    self._record_ext_lifecycle(
+                        "ext_disconnected",
+                        "扩展 WebSocket 连接已断开",
+                        severity="warning",
+                        meta={"version": self._version, "account": self._account},
+                    )
                     self._emit_change()
+
+    def _record_ext_lifecycle(
+        self,
+        event_type: str,
+        summary: str,
+        *,
+        severity: str = "info",
+        meta: Optional[dict[str, Any]] = None,
+    ) -> None:
+        if self.db is None:
+            return
+        try:
+            self.db.record_session_event(
+                source="extension",
+                event_type=event_type,
+                severity=severity,
+                summary=summary,
+                screenshots_dir=self.screenshots_dir,
+                meta=meta or {},
+            )
+        except Exception as exc:
+            logger.debug("记录扩展生命周期事件失败 (%s): %s", event_type, exc)
+
+    def _ingest_page_event(self, ev: dict[str, Any]) -> Optional[str]:
+        if self.db is None or not isinstance(ev, dict):
+            return None
+        etype = str(ev.get("event_type") or "").strip().lower()
+        if not etype:
+            return None
+        eid = str(ev.get("event_id") or "").strip() or uuid.uuid4().hex
+        severity = str(ev.get("severity") or "info").strip().lower()
+        if severity not in ("info", "warning", "error"):
+            severity = "warning" if etype in ("inactivity_prompt", "captcha_prompt", "dialog_shown") else "info"
+        meta = ev.get("meta") if isinstance(ev.get("meta"), dict) else {}
+        if self._version and "version" not in meta:
+            meta = {**meta, "version": self._version}
+        if self._account and "account" not in meta:
+            meta = {**meta, "account": self._account}
+        tab_vis = ev.get("tab_visible")
+        tab_act = ev.get("tab_active")
+        rec = self.db.record_session_event(
+            event_id=eid,
+            source="extension",
+            event_type=etype,
+            severity=severity,
+            occurred_at=str(ev.get("occurred_at") or "").strip() or None,
+            gpu=str(ev.get("gpu") or "").strip() or None,
+            endpoint=str(ev.get("endpoint") or "").strip() or None,
+            conn_state=str(ev.get("conn_state") or "").strip() or None,
+            tab_visible=bool(tab_vis) if isinstance(tab_vis, bool) else None,
+            tab_active=bool(tab_act) if isinstance(tab_act, bool) else None,
+            summary=str(ev.get("summary") or etype).strip(),
+            detail_text=str(ev.get("detail_text") or "").strip(),
+            screenshot_b64=ev.get("screenshot_b64") if isinstance(ev.get("screenshot_b64"), str) else None,
+            screenshot_note=str(ev.get("screenshot_note") or "").strip() or None,
+            screenshots_dir=self.screenshots_dir,
+            meta=meta,
+        )
+        return str(rec["id"])
 
     async def _dispatch_message(self, msg: dict[str, Any]) -> None:
         mtype = str(msg.get("type") or "").strip().lower()
         if mtype == "pong":
             self._last_pong_at = time.time()
+            return
+
+        if mtype == "page_event":
+            try:
+                ack_id = self._ingest_page_event(msg)
+                if ack_id:
+                    await self._send_json(self._ws, {"type": "event_ack", "event_ids": [ack_id]})
+            except Exception as exc:
+                logger.warning("处理扩展 page_event 失败: %s", exc)
+            return
+
+        if mtype == "page_events_batch":
+            events = msg.get("events")
+            if isinstance(events, list):
+                acked: list[str] = []
+                for item in events[:50]:
+                    try:
+                        aid = self._ingest_page_event(item)
+                        if aid:
+                            acked.append(aid)
+                    except Exception as exc:
+                        logger.warning("处理批量扩展事件项失败: %s", exc)
+                if acked:
+                    await self._send_json(self._ws, {"type": "event_ack", "event_ids": acked})
             return
 
         active = self._active_grab

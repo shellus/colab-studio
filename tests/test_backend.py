@@ -3508,3 +3508,147 @@ def test_colab_studio_home_decoupling_and_legacy_db_compat(tmp_path: Path, monke
     env = client._base_env()
     assert env["COLAB_STUDIO_HOME"] == str(home_dir.resolve())
     assert env["CLOUDSDK_CONFIG"] == str((home_dir / ".gcloud").resolve())
+
+
+def test_session_events_ws_ingest_retention_and_admin_api(tmp_path: Path):
+    """验证扩展 page_event / page_events_batch 上报、幂等 ack、截图落盘、保留策略淘汰与 /api/admin/session-events 权限。"""
+    import base64
+
+    cfg = _make_config(tmp_path, password="adminpass")
+    pw_alice = bcrypt.hashpw(b"alicepass", bcrypt.gensalt(rounds=4)).decode("ascii")
+    cfg.auth.users.append(UserConfig(username="alice", password=pw_alice, role="user"))
+    cfg.grabber.enabled = True
+    cfg.grabber.token = "tok-timeline-test"
+    fake_colab = FakeColabClient()
+    fake_kernel = FakeKernelClient(colab_mirror=fake_colab)
+    app = create_app(cfg=cfg, colab_client=fake_colab, kernel_client=fake_kernel)
+
+    # 构造合法最小 1x1 PNG base64
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(12, 34, 56)).save(buf, format="PNG")
+    tiny_png_b64 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    with TestClient(app) as client:
+        # 1. 扩展经 WS 上报 page_event（含截图）与 page_events_batch（含重复 event_id 幂等校验）
+        with client.websocket_connect("/api/grabber/ws") as ws:
+            ws.send_json({"type": "hello", "token": "tok-timeline-test", "version": "1.3.0", "account": "ext@example.com"})
+            hello_ok = ws.receive_json()
+            assert hello_ok["type"] == "hello_ok"
+
+            ws.send_json(
+                {
+                    "type": "page_event",
+                    "event_id": "evt_inactivity_01",
+                    "event_type": "inactivity_prompt",
+                    "severity": "warning",
+                    "occurred_at": "2026-12-18T03:00:00+00:00",
+                    "gpu": "G4",
+                    "endpoint": "gpu-g4-test-1",
+                    "conn_state": "connected",
+                    "tab_visible": True,
+                    "tab_active": True,
+                    "summary": "检测到 Colab 无活动提示",
+                    "detail_text": "Are you still there?",
+                    "screenshot_b64": tiny_png_b64,
+                    "meta": {"dialog_kind": "inactivity"},
+                }
+            )
+            ack1 = ws.receive_json()
+            assert ack1 == {"type": "event_ack", "event_ids": ["evt_inactivity_01"]}
+
+            # 离线补传批次（含重复 evt_inactivity_01 + 新事件 evt_drop_02）
+            ws.send_json(
+                {
+                    "type": "page_events_batch",
+                    "events": [
+                        {
+                            "event_id": "evt_inactivity_01",
+                            "event_type": "inactivity_prompt",
+                            "severity": "warning",
+                            "occurred_at": "2026-12-18T03:00:00+00:00",
+                            "summary": "duplicate",
+                        },
+                        {
+                            "event_id": "evt_drop_02",
+                            "event_type": "conn_state_changed",
+                            "severity": "warning",
+                            "occurred_at": "2026-12-18T03:01:00+00:00",
+                            "gpu": "G4",
+                            "conn_state": "disconnected",
+                            "tab_visible": False,
+                            "tab_active": False,
+                            "summary": "连接断开",
+                            "screenshot_note": "tab_not_active",
+                        },
+                    ],
+                }
+            )
+            ack2 = ws.receive_json()
+            assert ack2["type"] == "event_ack"
+            assert set(ack2["event_ids"]) == {"evt_inactivity_01", "evt_drop_02"}
+
+        # 2. 服务端写入一条会话事件
+        app.state.manager._record_server_event(
+            "session_lost",
+            "远端会话意外丢失（G4）",
+            severity="error",
+            gpu="G4",
+            endpoint="gpu-g4-test-1",
+            conn_state="disconnected",
+        )
+
+        # 3. 普通用户无权访问（403）
+        assert client.post("/api/auth/login", json={"username": "alice", "password": "alicepass"}).status_code == 200
+        assert client.get("/api/admin/session-events").status_code == 403
+        assert client.get("/api/admin/session-events/evt_inactivity_01/screenshot").status_code == 403
+
+        # 4. 管理员可查询时间线、筛选并获取截图
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "adminpass"}).status_code == 200
+        res_all = client.get("/api/admin/session-events?limit=50")
+        assert res_all.status_code == 200
+        body = res_all.json()
+        ids = [it["id"] for it in body["items"]]
+        assert ids.count("evt_inactivity_01") == 1  # 幂等去重生效
+        assert "evt_drop_02" in ids
+        assert any(it["source"] == "server" and it["event_type"] == "session_lost" for it in body["items"])
+        assert any(it["source"] == "extension" and it["event_type"] == "ext_connected" for it in body["items"])
+
+        # 按类型筛选
+        res_inact = client.get("/api/admin/session-events?event_type=inactivity_prompt")
+        assert res_inact.status_code == 200
+        assert res_inact.json()["total"] == 1
+        inact_item = res_inact.json()["items"][0]
+        assert inact_item["has_screenshot"] is True
+        assert inact_item["detail_text"] == "Are you still there?"
+
+        # 读取截图
+        shot_res = client.get("/api/admin/session-events/evt_inactivity_01/screenshot")
+        assert shot_res.status_code == 200
+        assert shot_res.headers["content-type"].startswith("image/png")
+        assert shot_res.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        # 无截图事件返回 404
+        assert client.get("/api/admin/session-events/evt_drop_02/screenshot").status_code == 404
+
+        # 5. 验证保留策略淘汰（max_screenshots=1 & max_rows=2）
+        db = app.state.db
+        for idx in range(3):
+            db.record_session_event(
+                event_id=f"prune_ev_{idx}",
+                source="extension",
+                event_type="dialog_shown",
+                occurred_at=f"2099-12-18T04:0{idx}:00+00:00",
+                summary=f"ev {idx}",
+                screenshot_b64=tiny_png_b64,
+                screenshots_dir=cfg.session_events_path,
+                max_rows=2,
+                max_screenshots=1,
+            )
+        rem_items, rem_total = db.list_session_events(limit=20)
+        assert rem_total == 2
+        with_shots = [x for x in rem_items if x["has_screenshot"]]
+        assert len(with_shots) == 1
+        assert with_shots[0]["id"] == "prune_ev_2"
+        assert not (cfg.session_events_path / "prune_ev_0.png").exists()
+        assert not (cfg.session_events_path / "prune_ev_1.png").exists()
+        assert (cfg.session_events_path / "prune_ev_2.png").exists()

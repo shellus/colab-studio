@@ -7,6 +7,9 @@ const KEEPALIVE_ALARM = "imgen_keepalive";
 const RECONNECT_ALARM = "imgen_ws_reconnect";
 const NEXT_STEP_ALARM = "imgen_grab_next_step";
 const MAX_LOGS = 200;
+const MAX_PENDING_EVENTS = 100;
+const MAX_PENDING_SCREENSHOTS = 15;
+const SCREENSHOT_COOLDOWN_MS = 10000;
 const HOUR_MS = 3600 * 1000;
 
 const DEFAULT_SETTINGS = {
@@ -39,6 +42,8 @@ let stepRunning = false;
 let lastResult = null;
 let logs = [];
 let attemptTimestamps = [];
+let pendingEvents = [];
+let lastScreenshotAt = 0;
 
 function hhmmNow() {
   return new Date().toTimeString().slice(0, 5);
@@ -92,6 +97,7 @@ async function loadStateFromStorage() {
     ...Object.keys(DEFAULT_SETTINGS),
     "__attemptTimestamps",
     "__logs",
+    "__pendingEvents",
   ]);
   config = {
     ...DEFAULT_SETTINGS,
@@ -119,6 +125,9 @@ async function loadStateFromStorage() {
   pruneAttemptHistory();
   if (Array.isArray(data.__logs) && logs.length === 0) {
     logs = data.__logs.slice(0, MAX_LOGS);
+  }
+  if (Array.isArray(data.__pendingEvents) && pendingEvents.length === 0) {
+    pendingEvents = data.__pendingEvents.slice(-MAX_PENDING_EVENTS);
   }
 }
 
@@ -389,9 +398,13 @@ function handleServerMessage(msg) {
       wsError = "";
       addLog(`已连上 Colab Studio 服务端（版本 ${serverVersion || "未知"}），进入待命`, "success");
       persistRuntimeState();
+      flushPendingEvents();
       break;
     case "ping":
       sendWs({ type: "pong", ts: msg.ts });
+      break;
+    case "event_ack":
+      handleEventAck(msg);
       break;
     case "grab":
       handleGrabCommand(msg);
@@ -461,7 +474,7 @@ async function waitForTabReady(tabId, timeoutMs = 45000) {
         chrome.storage.local.set({ detectedAccount: ping.account });
       }
       if (ping.loggedOut) return { ok: false, kind: "blocked", detail: "Colab 登录已失效，请重新登录 Google 账号" };
-      if (ping.blocker?.kind === "captcha") {
+      if (ping.blocker?.kind === "captcha" || ping.blocker?.kind === "inactivity") {
         return { ok: false, kind: "captcha", detail: ping.blocker.text };
       }
       if (ping.ready) return { ok: true, ping };
@@ -528,7 +541,7 @@ async function resumeFromCaptcha(source = "manual") {
 
   if (job.tabId) {
     const ping = await sendTabMessage(job.tabId, "ping");
-    if (ping?.ok && ping.blocker?.kind === "captcha") {
+    if (ping?.ok && (ping.blocker?.kind === "captcha" || ping.blocker?.kind === "inactivity")) {
       addLog(`复检发现页面仍有人机验证，继续保持暂停`, "warn");
       reportStatus(job, "captcha", ping.blocker.text, job.gpu);
       return { ok: false, error: "页面上仍有验证码未完成，请先在 Colab 页面完成验证" };
@@ -835,7 +848,7 @@ async function runGrabStep() {
     }
     job.tabId = tabRes.tabId;
 
-    if (tabRes.ping?.blocker?.kind === "captcha") {
+    if (tabRes.ping?.blocker?.kind === "captcha" || tabRes.ping?.blocker?.kind === "inactivity") {
       pauseForCaptcha(job, tabRes.ping.blocker.text);
       return;
     }
@@ -1112,10 +1125,154 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+// ---------------- Passive Page Event Observer & Offline Buffer ----------------
+
+function makeEventId() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID().replace(/-/g, "");
+    }
+  } catch {}
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 14)}`;
+}
+
+function isDedicatedNotebookUrl(url) {
+  const target = (config.notebookUrl || "").trim();
+  if (!url || !url.includes("colab.research.google.com")) return false;
+  if (!target) return true;
+  const wantId = extractDriveId(target);
+  const gotId = extractDriveId(url);
+  if (wantId && gotId) return wantId === gotId;
+  return url.split("#")[0].split("?")[0] === target.split("#")[0].split("?")[0];
+}
+
+function persistPendingEvents() {
+  try {
+    // 限制截图缓冲数量，防止 chrome.storage.local 体积过大
+    let shotCount = 0;
+    for (let i = pendingEvents.length - 1; i >= 0; i--) {
+      if (pendingEvents[i].screenshot_b64) {
+        shotCount += 1;
+        if (shotCount > MAX_PENDING_SCREENSHOTS) {
+          pendingEvents[i] = {
+            ...pendingEvents[i],
+            screenshot_b64: null,
+            screenshot_note: pendingEvents[i].screenshot_note || "dropped_offline_buffer_limit",
+          };
+        }
+      }
+    }
+    if (pendingEvents.length > MAX_PENDING_EVENTS) {
+      pendingEvents = pendingEvents.slice(-MAX_PENDING_EVENTS);
+    }
+    chrome.storage.local.set({ __pendingEvents: pendingEvents });
+  } catch {}
+}
+
+function handleEventAck(msg) {
+  const ids = Array.isArray(msg.event_ids) ? new Set(msg.event_ids.map(String)) : null;
+  if (!ids || ids.size === 0) return;
+  const before = pendingEvents.length;
+  pendingEvents = pendingEvents.filter((ev) => !ids.has(String(ev.event_id)));
+  if (pendingEvents.length !== before) {
+    persistPendingEvents();
+    if (pendingEvents.length > 0 && wsState === "authenticated") {
+      flushPendingEvents();
+    }
+  }
+}
+
+function flushPendingEvents() {
+  if (wsState !== "authenticated" || pendingEvents.length === 0) return;
+  const batch = pendingEvents.slice(0, 20).map((ev) => ({
+    ...ev,
+    meta: { ...(ev.meta || {}), buffered: true },
+  }));
+  sendWs({ type: "page_events_batch", events: batch });
+}
+
+async function captureTabScreenshotSafe(tab) {
+  if (!tab || tab.id == null || tab.windowId == null) {
+    return { b64: null, note: "no_tab_context" };
+  }
+  const now = Date.now();
+  if (now - lastScreenshotAt < SCREENSHOT_COOLDOWN_MS) {
+    return { b64: null, note: "screenshot_rate_limited" };
+  }
+  if (!tab.active) {
+    return { b64: null, note: "tab_not_active" };
+  }
+  try {
+    const win = await chrome.windows.get(tab.windowId);
+    if (win && win.state === "minimized") {
+      return { b64: null, note: "window_minimized" };
+    }
+  } catch {}
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 65 });
+    if (dataUrl && typeof dataUrl === "string") {
+      lastScreenshotAt = Date.now();
+      return { b64: dataUrl, note: null };
+    }
+    return { b64: null, note: "empty_capture" };
+  } catch (e) {
+    return { b64: null, note: `capture_failed:${String(e?.message || e).slice(0, 80)}` };
+  }
+}
+
+async function handlePageObserverEvent(msg, sender) {
+  await loadStateFromStorage();
+  const tab = sender?.tab || null;
+  const url = String(msg.url || tab?.url || "");
+  if (!isDedicatedNotebookUrl(url)) return;
+
+  let screenshotB64 = null;
+  let screenshotNote = null;
+  if (msg.capture_screenshot) {
+    const cap = await captureTabScreenshotSafe(tab);
+    screenshotB64 = cap.b64;
+    screenshotNote = cap.note;
+  }
+
+  const ev = {
+    event_id: makeEventId(),
+    event_type: String(msg.event_type || "unknown"),
+    severity: String(msg.severity || "info"),
+    occurred_at: String(msg.occurred_at || new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00")),
+    gpu: msg.gpu || null,
+    endpoint: msg.endpoint || null,
+    conn_state: msg.conn_state || null,
+    tab_visible: typeof msg.tab_visible === "boolean" ? msg.tab_visible : null,
+    tab_active: tab ? Boolean(tab.active) : null,
+    summary: String(msg.summary || msg.event_type || ""),
+    detail_text: String(msg.detail_text || ""),
+    screenshot_b64: screenshotB64,
+    screenshot_note: screenshotNote,
+    meta: {
+      ...(msg.meta && typeof msg.meta === "object" ? msg.meta : {}),
+      version: EXT_VERSION,
+      account: config.detectedAccount || (msg.meta?.account ?? null),
+    },
+  };
+
+  pendingEvents.push(ev);
+  persistPendingEvents();
+
+  if (wsState === "authenticated") {
+    sendWs({ type: "page_event", ...ev });
+  }
+}
+
 // ---------------- Popup & Options Messages ----------------
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.target !== "imgen-grabber-bg") return false;
+  if (msg.action === "page_observer_event") {
+    handlePageObserverEvent(msg, sender)
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
   (async () => {
     await loadStateFromStorage();
     switch (msg.action) {

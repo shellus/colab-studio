@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+SESSION_EVENTS_MAX_AGE_DAYS = 30
+SESSION_EVENTS_MAX_ROWS = 5000
+SESSION_EVENTS_MAX_SCREENSHOTS = 200
+SESSION_EVENT_MAX_SCREENSHOT_BYTES = 768 * 1024  # 单张截图上限 768 KB
 
 
 def utc_now_iso() -> str:
@@ -206,9 +213,31 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS session_events (
+                    id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    occurred_at TEXT NOT NULL,
+                    received_at TEXT NOT NULL,
+                    gpu TEXT,
+                    endpoint TEXT,
+                    conn_state TEXT,
+                    tab_visible INTEGER,
+                    tab_active INTEGER,
+                    summary TEXT NOT NULL DEFAULT '',
+                    detail_text TEXT NOT NULL DEFAULT '',
+                    screenshot_path TEXT,
+                    screenshot_note TEXT,
+                    meta_json TEXT NOT NULL DEFAULT '{}'
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at);
                 CREATE INDEX IF NOT EXISTS idx_images_created ON images(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_images_model ON images(model_key, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_session_events_occurred ON session_events(occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(event_type, occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_session_events_source ON session_events(source, occurred_at DESC);
                 """
             )
             self._migrate_columns()
@@ -870,3 +899,297 @@ class Database:
             )
             self._conn.commit()
         return normalized
+
+    # --- 会话与 Colab 网页观测时间线 ---
+
+    @staticmethod
+    def _hydrate_session_event(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["tab_visible"] = None if d.get("tab_visible") is None else bool(d["tab_visible"])
+        d["tab_active"] = None if d.get("tab_active") is None else bool(d["tab_active"])
+        d["has_screenshot"] = bool(d.get("screenshot_path"))
+        d["meta"] = _parse_json_dict(d.pop("meta_json", "{}"))
+        return d
+
+    @staticmethod
+    def _decode_screenshot(b64_raw: Optional[str]) -> tuple[Optional[bytes], str, Optional[str]]:
+        if not b64_raw or not isinstance(b64_raw, str):
+            return None, "", None
+        s = b64_raw.strip()
+        if not s:
+            return None, "", None
+        ext = ".jpg"
+        if s.startswith("data:"):
+            head, _, body = s.partition(",")
+            if "image/png" in head.lower():
+                ext = ".png"
+            elif "image/webp" in head.lower():
+                ext = ".webp"
+            s = body
+        try:
+            raw = base64.b64decode(s, validate=True)
+        except Exception:
+            return None, "", "invalid_base64"
+        if not raw:
+            return None, "", "empty_screenshot"
+        if len(raw) > SESSION_EVENT_MAX_SCREENSHOT_BYTES:
+            return None, "", "screenshot_too_large"
+        if raw.startswith(b"\xff\xd8\xff"):
+            ext = ".jpg"
+        elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext = ".png"
+        elif raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+            ext = ".webp"
+        else:
+            return None, "", "unsupported_image_format"
+        return raw, ext, None
+
+    def record_session_event(
+        self,
+        *,
+        source: str,
+        event_type: str,
+        severity: str = "info",
+        occurred_at: Optional[str] = None,
+        gpu: Optional[str] = None,
+        endpoint: Optional[str] = None,
+        conn_state: Optional[str] = None,
+        tab_visible: Optional[bool] = None,
+        tab_active: Optional[bool] = None,
+        summary: str = "",
+        detail_text: str = "",
+        screenshot_b64: Optional[str] = None,
+        screenshot_note: Optional[str] = None,
+        screenshots_dir: Optional[Path] = None,
+        meta: Optional[Dict[str, Any]] = None,
+        event_id: Optional[str] = None,
+        max_age_days: int = SESSION_EVENTS_MAX_AGE_DAYS,
+        max_rows: int = SESSION_EVENTS_MAX_ROWS,
+        max_screenshots: int = SESSION_EVENTS_MAX_SCREENSHOTS,
+    ) -> Dict[str, Any]:
+        eid = (event_id or "").strip()[:64] or uuid.uuid4().hex
+        src = (source or "server").strip().lower()
+        if src not in ("extension", "server"):
+            src = "server"
+        sev = (severity or "info").strip().lower()
+        if sev not in ("info", "warning", "error"):
+            sev = "info"
+        etype = (event_type or "unknown").strip().lower()[:64]
+        now_iso = utc_now_iso()
+        occ_iso = (occurred_at or "").strip() or now_iso
+        sum_str = str(summary or "").strip()[:500]
+        det_str = str(detail_text or "").strip()[:4000]
+        note_str = str(screenshot_note or "").strip()[:200] or None
+        meta_str = json.dumps(meta if isinstance(meta, dict) else {}, ensure_ascii=False)[:8000]
+
+        shot_filename: Optional[str] = None
+        shot_bytes: Optional[bytes] = None
+        shot_ext = ""
+        if screenshot_b64 and screenshots_dir is not None:
+            raw_bytes, ext, decode_err = self._decode_screenshot(screenshot_b64)
+            if decode_err:
+                note_str = note_str or decode_err
+            elif raw_bytes is not None:
+                shot_bytes = raw_bytes
+                shot_ext = ext
+
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM session_events WHERE id = ?",
+                (eid,),
+            ).fetchone()
+            if existing is not None:
+                return self._hydrate_session_event(existing)
+
+            if shot_bytes is not None and screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                safe_name = f"{eid}{shot_ext}"
+                (screenshots_dir / safe_name).write_bytes(shot_bytes)
+                shot_filename = safe_name
+
+            self._conn.execute(
+                """
+                INSERT INTO session_events (
+                    id, source, event_type, severity, occurred_at, received_at,
+                    gpu, endpoint, conn_state, tab_visible, tab_active,
+                    summary, detail_text, screenshot_path, screenshot_note, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    eid,
+                    src,
+                    etype,
+                    sev,
+                    occ_iso,
+                    now_iso,
+                    (gpu or "").strip() or None,
+                    (endpoint or "").strip() or None,
+                    (conn_state or "").strip() or None,
+                    None if tab_visible is None else (1 if tab_visible else 0),
+                    None if tab_active is None else (1 if tab_active else 0),
+                    sum_str,
+                    det_str,
+                    shot_filename,
+                    note_str,
+                    meta_str,
+                ),
+            )
+            self._prune_session_events_locked(
+                screenshots_dir=screenshots_dir,
+                max_age_days=max_age_days,
+                max_rows=max_rows,
+                max_screenshots=max_screenshots,
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM session_events WHERE id = ?",
+                (eid,),
+            ).fetchone()
+        if row is None:
+            return {
+                "id": eid,
+                "source": src,
+                "event_type": etype,
+                "severity": sev,
+                "occurred_at": occ_iso,
+                "received_at": now_iso,
+                "gpu": (gpu or "").strip() or None,
+                "endpoint": (endpoint or "").strip() or None,
+                "conn_state": (conn_state or "").strip() or None,
+                "tab_visible": tab_visible,
+                "tab_active": tab_active,
+                "summary": sum_str,
+                "detail_text": det_str,
+                "screenshot_path": None,
+                "screenshot_note": note_str,
+                "has_screenshot": False,
+                "meta": meta if isinstance(meta, dict) else {},
+            }
+        return self._hydrate_session_event(row)
+
+    def _prune_session_events_locked(
+        self,
+        *,
+        screenshots_dir: Optional[Path] = None,
+        max_age_days: int = SESSION_EVENTS_MAX_AGE_DAYS,
+        max_rows: int = SESSION_EVENTS_MAX_ROWS,
+        max_screenshots: int = SESSION_EVENTS_MAX_SCREENSHOTS,
+    ) -> None:
+        deleted_shots: List[str] = []
+
+        if max_age_days > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat(timespec="seconds")
+            old_rows = self._conn.execute(
+                "SELECT id, screenshot_path FROM session_events WHERE occurred_at < ?",
+                (cutoff,),
+            ).fetchall()
+            if old_rows:
+                for r in old_rows:
+                    if r["screenshot_path"]:
+                        deleted_shots.append(str(r["screenshot_path"]))
+                self._conn.execute("DELETE FROM session_events WHERE occurred_at < ?", (cutoff,))
+
+        if max_rows > 0:
+            total = int(self._conn.execute("SELECT COUNT(*) FROM session_events").fetchone()[0])
+            if total > max_rows:
+                excess = total - max_rows
+                old_rows = self._conn.execute(
+                    "SELECT id, screenshot_path FROM session_events ORDER BY occurred_at ASC, received_at ASC LIMIT ?",
+                    (excess,),
+                ).fetchall()
+                if old_rows:
+                    ids = [str(r["id"]) for r in old_rows]
+                    for r in old_rows:
+                        if r["screenshot_path"]:
+                            deleted_shots.append(str(r["screenshot_path"]))
+                    placeholders = ",".join("?" for _ in ids)
+                    self._conn.execute(f"DELETE FROM session_events WHERE id IN ({placeholders})", ids)
+
+        if max_screenshots > 0:
+            shot_count = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM session_events WHERE screenshot_path IS NOT NULL AND screenshot_path != ''"
+                ).fetchone()[0]
+            )
+            if shot_count > max_screenshots:
+                excess_shots = shot_count - max_screenshots
+                shot_rows = self._conn.execute(
+                    """
+                    SELECT id, screenshot_path FROM session_events
+                    WHERE screenshot_path IS NOT NULL AND screenshot_path != ''
+                    ORDER BY occurred_at ASC, received_at ASC
+                    LIMIT ?
+                    """,
+                    (excess_shots,),
+                ).fetchall()
+                if shot_rows:
+                    ids = [str(r["id"]) for r in shot_rows]
+                    for r in shot_rows:
+                        if r["screenshot_path"]:
+                            deleted_shots.append(str(r["screenshot_path"]))
+                    placeholders = ",".join("?" for _ in ids)
+                    self._conn.execute(
+                        f"UPDATE session_events SET screenshot_path = NULL, screenshot_note = COALESCE(screenshot_note, 'pruned_by_quota') WHERE id IN ({placeholders})",
+                        ids,
+                    )
+
+        if screenshots_dir is not None and deleted_shots:
+            for name in set(deleted_shots):
+                try:
+                    (screenshots_dir / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def get_session_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM session_events WHERE id = ?",
+                (event_id,),
+            ).fetchone()
+        return self._hydrate_session_event(row) if row else None
+
+    def list_session_events(
+        self,
+        *,
+        source: Optional[str] = None,
+        event_type: Optional[str] = None,
+        severity: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        where: List[str] = []
+        params: List[Any] = []
+        if source:
+            where.append("source = ?")
+            params.append(source)
+        if event_type:
+            where.append("event_type = ?")
+            params.append(event_type)
+        if severity:
+            where.append("severity = ?")
+            params.append(severity)
+        if since:
+            where.append("occurred_at >= ?")
+            params.append(since)
+        if until:
+            where.append("occurred_at <= ?")
+            params.append(until)
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        with self._lock:
+            total = int(
+                self._conn.execute(
+                    f"SELECT COUNT(*) FROM session_events {clause}",
+                    tuple(params),
+                ).fetchone()[0]
+            )
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM session_events {clause}
+                ORDER BY occurred_at DESC, received_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                tuple(params + [limit, offset]),
+            ).fetchall()
+        return [self._hydrate_session_event(r) for r in rows], total

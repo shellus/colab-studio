@@ -791,6 +791,38 @@ class InstanceManager:
                 prog[k] = v
         self._broadcast_job(job_id)
 
+    def _record_server_event(
+        self,
+        event_type: str,
+        summary: str,
+        *,
+        severity: str = "info",
+        gpu: Optional[str] = None,
+        endpoint: Optional[str] = None,
+        conn_state: Optional[str] = None,
+        detail_text: str = "",
+        meta: Optional[dict[str, Any]] = None,
+    ) -> None:
+        try:
+            ep = endpoint
+            if ep is None and hasattr(self.colab, "get_current_endpoint"):
+                ep = self.colab.get_current_endpoint() or None
+            g = gpu if gpu is not None else (getattr(self.colab, "active_gpu", None) or self._last_known_gpu)
+            self.db.record_session_event(
+                source="server",
+                event_type=event_type,
+                severity=severity,
+                gpu=g or None,
+                endpoint=ep or None,
+                conn_state=conn_state,
+                summary=summary,
+                detail_text=detail_text,
+                screenshots_dir=self.cfg.session_events_path,
+                meta=meta or {},
+            )
+        except Exception as exc:
+            logger.debug("记录服务端会话事件失败 (%s): %s", event_type, exc)
+
     def _schedule_instance_broadcast(self) -> None:
         try:
             loop = asyncio.get_running_loop()
@@ -1543,10 +1575,18 @@ class InstanceManager:
                     if start_dur >= 2.0:
                         self._gpu_start_history.insert(0, start_dur)
                         del self._gpu_start_history[10:]
+                    src = getattr(self.colab, "last_alloc_source", "") or (
+                        "网页接管" if self.colab.is_current_session_adopted() else "CLI 申请"
+                    )
+                    self._record_server_event(
+                        "session_adopted" if self.colab.is_current_session_adopted() else "session_started",
+                        f"已就绪 {got_gpu or 'GPU'}（{src}，耗时 {start_dur:.1f}s）",
+                        severity="info",
+                        gpu=got_gpu or None,
+                        conn_state="connected",
+                        meta={"alloc_source": src, "duration_s": start_dur, "adopted": bool(self.colab.is_current_session_adopted())},
+                    )
                     if is_big_gpu(got_gpu):
-                        src = getattr(self.colab, "last_alloc_source", "") or (
-                            "网页接管" if self.colab.is_current_session_adopted() else "CLI 申请"
-                        )
                         await self.notifier.notify_big_gpu_acquired(got_gpu, src, start_dur)
                     self._schedule_instance_broadcast()
                     self._broadcast_queue_eta()
@@ -1643,6 +1683,15 @@ class InstanceManager:
                 reason,
                 operator or "-",
             )
+            self._record_server_event(
+                "session_stopped",
+                f"停止 Colab 实例（{gpu_label}）：{reason}",
+                severity="info",
+                gpu=gpu_label if gpu_label != "-" else None,
+                endpoint=ep_label or None,
+                conn_state="disconnected",
+                meta={"reason": reason, "operator": operator or "system"},
+            )
             self.state = "stopping"
             try:
                 if hasattr(self.kernel, "close"):
@@ -1687,6 +1736,16 @@ class InstanceManager:
             reason,
             last_ka,
             last_act,
+        )
+        self._record_server_event(
+            "session_lost",
+            f"远端会话意外丢失（{gpu or 'GPU'}）：{reason}",
+            severity="error",
+            gpu=gpu or None,
+            endpoint=ep or None,
+            conn_state="disconnected",
+            detail_text=f"reason={reason}; last_keepalive_ok_at={last_ka}; last_activity_at={last_act}",
+            meta={"reason": reason, "last_keepalive_ok_at": last_ka, "last_activity_at": last_act},
         )
         if hasattr(self.kernel, "close"):
             try:
@@ -1788,6 +1847,13 @@ class InstanceManager:
         return "hot"
 
     def _on_kernel_disconnect(self) -> None:
+        self._record_server_event(
+            "kernel_disconnected",
+            f"内核 WebSocket 长连断开（state={self.state}，进行中任务 {len(self._inflight)} 个）",
+            severity="warning",
+            conn_state="disconnected",
+            meta={"state": self.state, "inflight_count": len(self._inflight)},
+        )
         if self._inflight:
             logger.warning("Colab 内核长连断开，仍有 %d 个进行中任务，将自动重连并 query 续收", len(self._inflight))
             for jid in list(self._inflight.keys()):
@@ -2399,6 +2465,14 @@ class InstanceManager:
             err_msg = getattr(ka_target, "last_keepalive_error", None) or "保活执行失败"
             self._last_keepalive_error = err_msg
             gpu_label = getattr(self.colab, "active_gpu", None) or "-"
+            self._record_server_event(
+                "keepalive_failed",
+                f"空闲保活失败（第 {self._keepalive_fail_streak} 次，{gpu_label}）",
+                severity="error" if self._keepalive_fail_streak >= KEEPALIVE_ERROR_THRESHOLD else "warning",
+                gpu=gpu_label if gpu_label != "-" else None,
+                detail_text=err_msg,
+                meta={"streak": self._keepalive_fail_streak},
+            )
             if self._keepalive_fail_streak >= KEEPALIVE_ERROR_THRESHOLD:
                 logger.error(
                     "Colab 会话 %s (%s) 连续 %d 次保活失败: %s",

@@ -23,6 +23,8 @@ Colab Studio 需要 GPU 时，由运行在 Colab 账号浏览器 Profile 里的�
 | `acquired` | `request_id`, `gpu` | 已连上目标档位的卡，等待服务端接管确认 |
 | `error` | `request_id`（可空）, `detail` | 扩展内部错误 |
 | `pong` | `ts` | 回应 `ping` |
+| `page_event` | `event_id`, `event_type`, `severity`, `occurred_at`, `gpu`（可空）, `endpoint`（可空）, `conn_state`（可空）, `tab_visible`（可空）, `tab_active`（可空）, `summary`, `detail_text`, `screenshot_b64`（可选）, `screenshot_note`（可空）, `meta` | v1.3+ 常态被动观测单条上报 |
+| `page_events_batch` | `events`（`page_event` 对象数组，单批最多 50 条） | v1.3+ 离线缓冲上线补传 |
 
 `state`：`opening`（打开/定位 Notebook 标签页）、`selecting`（选择运行时类型）、`connecting`、`already_connected`（专用 Notebook 已连接 GPU 运行时，严禁执行“更改运行时类型”，直接上报由服务端走同名会话复用或网页接管）、`downgraded`（分到非目标卡，正在断开释放）、`waiting`（本轮未抢到，等待下一轮）、`captcha`（出现验证码/人机确认，已暂停，需人工处理）、`blocked`（登录失效、页面结构变化等无法继续；属于终止态，服务端立即结束本次 grab 等待并回到可重试路径）、`cancelled`。
 
@@ -36,6 +38,16 @@ Colab Studio 需要 GPU 时，由运行在 Colab 账号浏览器 Profile 里的�
 | `adopt_failed` | `request_id`, `detail` | 服务端没找到可接管会话，扩展继续抢 |
 | `cancel` | `request_id` | 停止抢卡；若已连上但服务端尚未接管，断开释放 |
 | `ping` | `ts` | 心跳，30 秒一次；扩展 75 秒收不到任何消息即重连 |
+| `event_ack` | `event_ids`（字符串数组） | 确认服务端已落盘的观测事件 ID，扩展据此清理本地离线缓冲 |
+
+### 常态观测事件类型（只观测，不干预）
+
+扩展 v1.3+ 常驻观测专用 Notebook 标签页（不限于抢卡期间），绝不自动点击“是否仍在使用 / 重新连接”等按钮或模拟用户活动：
+
+- 扩展事件（`source="extension"`）：`ext_connected`、`ext_disconnected`、`tab_loaded`、`tab_visibility`、`conn_state_changed`、`inactivity_prompt`（独立识别的无活动/仍在使用提示，不再并入 `captcha`）、`captcha_prompt`、`dialog_shown`、`dialog_dismissed`。
+- 服务端事件（`source="server"`）：`session_adopted`、`session_started`、`session_stopped`、`session_lost`、`kernel_disconnected`、`keepalive_failed`。
+- 异常事件在标签页处于激活可见状态时通过 `captureVisibleTab` 附带 JPEG 截图；若不在前台，不强切焦点，降级为无截图并在 `screenshot_note` 记录原因。
+- 旧版扩展（不发送 `page_event`、忽略 `event_ack`）完全向后兼容。
 
 ## 关键约定
 

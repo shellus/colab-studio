@@ -248,6 +248,10 @@ class AppConfig(BaseModel):
         return self.data_path / "thumbs"
 
     @property
+    def session_events_path(self) -> Path:
+        return self.data_path / "session_events"
+
+    @property
     def db_path(self) -> Path:
         primary = self.data_path / "colab_studio.db"
         legacy = self.data_path / "imgen.db"
@@ -434,4 +438,5 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     cfg.data_path.mkdir(parents=True, exist_ok=True)
     cfg.images_path.mkdir(parents=True, exist_ok=True)
     cfg.thumbs_path.mkdir(parents=True, exist_ok=True)
+    cfg.session_events_path.mkdir(parents=True, exist_ok=True)
     return cfg

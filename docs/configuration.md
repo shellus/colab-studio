@@ -6,7 +6,7 @@ All private configuration and runtime state live under `COLAB_STUDIO_HOME` (defa
 - `.env` — optional fallback environment variables (e.g., `HF_TOKEN`)
 - `.gcloud/` — isolated project-level Google ADC credentials (`CLOUDSDK_CONFIG`)
 - `.colab/` — project-level Colab session state (`sessions.json`)
-- `data/` — SQLite database (`colab_studio.db`, auto-compatible with legacy `imgen.db`), full PNGs (`images/`), WebP thumbnails (`thumbs/`), and managed endpoint records (`colab_endpoints.json`, `colab_adopted_endpoints.json`)
+- `data/` — SQLite database (`colab_studio.db`, auto-compatible with legacy `imgen.db`), full PNGs (`images/`), WebP thumbnails (`thumbs/`), session/page timeline screenshots (`session_events/`, auto-pruned at 30 days / 5,000 events / 200 screenshots), and managed endpoint records (`colab_endpoints.json`, `colab_adopted_endpoints.json`)
 
 ## Key Sections in `config.yaml`
 
