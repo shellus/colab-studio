@@ -3652,3 +3652,99 @@ def test_session_events_ws_ingest_retention_and_admin_api(tmp_path: Path):
         assert not (cfg.session_events_path / "prune_ev_0.png").exists()
         assert not (cfg.session_events_path / "prune_ev_1.png").exists()
         assert (cfg.session_events_path / "prune_ev_2.png").exists()
+
+
+def test_grabber_session_policy_and_auto_reconnect_notifications(tmp_path: Path):
+    """验证 session_policy 下发、停机切换 managed_active=False、以及自动重连成功不推企微、失败/新VM推企微告警。"""
+    from backend.notify import Notifier
+
+    cfg = _make_config(tmp_path, password="adminpass")
+    cfg.grabber.enabled = True
+    cfg.grabber.token = "tok-policy-test"
+    cfg.grabber.auto_reconnect_on_inactivity = True
+    cfg.notify.enabled = True
+    cfg.notify.wecom_webhook = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake"
+
+    sent_wecom: list[dict] = []
+    fake_colab = FakeColabClient()
+    fake_kernel = FakeKernelClient(colab_mirror=fake_colab)
+    app = create_app(cfg=cfg, colab_client=fake_colab, kernel_client=fake_kernel)
+    app.state.notifier._post_fn = lambda url, payload: sent_wecom.append(payload) or {"errcode": 0}
+
+    with TestClient(app) as client:
+        hub = app.state.grabber
+        mgr = app.state.manager
+        # 模拟服务端已托管一台 A100（真实走 manager -> grabber 同步链路）
+        mgr.state = "idle"
+        fake_colab.active_gpu = "A100:highmem"
+        fake_colab.get_current_endpoint = lambda: "gpu-a100-ep1"  # type: ignore[method-assign]
+        mgr._sync_grabber_policy()
+
+        with client.websocket_connect("/api/grabber/ws") as ws:
+            ws.send_json({"type": "hello", "token": "tok-policy-test", "version": "1.4.0", "account": "ext@example.com"})
+            hello_ok = ws.receive_json()
+            assert hello_ok["type"] == "hello_ok"
+            pol = hello_ok["session_policy"]
+            assert pol["type"] == "session_policy"
+            assert pol["auto_reconnect_on_inactivity"] is True
+            assert pol["managed_active"] is True
+            assert pol["managed_endpoint"] == "gpu-a100-ep1"
+
+            # 1. 成功回到同一 VM：应入库且 ack，但不推企业微信
+            ws.send_json(
+                {
+                    "type": "page_event",
+                    "event_id": "ar_ok_1",
+                    "event_type": "auto_reconnect_result",
+                    "severity": "info",
+                    "gpu": "A100",
+                    "endpoint": "gpu-a100-ep1",
+                    "conn_state": "connected",
+                    "summary": "自动重连成功，回到同一 VM",
+                    "meta": {"before_endpoint": "gpu-a100-ep1", "after_endpoint": "gpu-a100-ep1", "same_vm": True, "duration_ms": 1200},
+                }
+            )
+            assert ws.receive_json() == {"type": "event_ack", "event_ids": ["ar_ok_1"]}
+            assert len(sent_wecom) == 0
+
+            # 2. 变成新 VM：应触发企业微信告警
+            ws.send_json(
+                {
+                    "type": "page_event",
+                    "event_id": "ar_newvm_2",
+                    "event_type": "auto_reconnect_result",
+                    "severity": "warning",
+                    "gpu": "A100",
+                    "endpoint": "gpu-a100-ep2",
+                    "conn_state": "connected",
+                    "summary": "自动重连变成新 VM",
+                    "meta": {"before_endpoint": "gpu-a100-ep1", "after_endpoint": "gpu-a100-ep2", "same_vm": False, "duration_ms": 5000},
+                }
+            )
+            assert ws.receive_json() == {"type": "event_ack", "event_ids": ["ar_newvm_2"]}
+            assert len(sent_wecom) == 1
+            assert "新 VM" in sent_wecom[0]["markdown"]["content"]
+
+            # 3. 连续失败（severity=error）：应触发企业微信告警
+            ws.send_json(
+                {
+                    "type": "page_event",
+                    "event_id": "ar_fail_3",
+                    "event_type": "auto_reconnect_result",
+                    "severity": "error",
+                    "gpu": "A100",
+                    "endpoint": "gpu-a100-ep1",
+                    "conn_state": "disconnected",
+                    "summary": "自动重连连续 2 次失败",
+                    "meta": {"before_endpoint": "gpu-a100-ep1", "after_endpoint": None, "same_vm": False, "reason": "timeout"},
+                }
+            )
+            assert ws.receive_json() == {"type": "event_ack", "event_ids": ["ar_fail_3"]}
+            assert len(sent_wecom) == 2
+            assert "自动重连失败" in sent_wecom[1]["markdown"]["content"]
+
+        # 4. 服务端停机时，策略应立即切为 managed_active=False
+        hub.update_session_policy(managed_active=False, managed_endpoint=None, managed_gpu=None)
+        pol_stopped = hub.get_session_policy()
+        assert pol_stopped["managed_active"] is False
+        assert pol_stopped["managed_endpoint"] is None

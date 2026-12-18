@@ -47,7 +47,8 @@ Copy `config.example.yaml` to `config.yaml` and customize:
 
 ### `grabber` & `notify` (Optional)
 - `grabber`: enables `/api/grabber/ws` for the optional Chrome MV3 extension (see [grabber-protocol.md](./grabber-protocol.md)).
-- `notify`: optional WeCom group webhook for actionable alerts (captcha/blocked, grabber offline while waiting, etc.), bypassing overseas proxy automatically.
+  - `auto_reconnect_on_inactivity` (default `false`): when enabled, instructs the extension to click "Reconnect" once if Colab displays the inactivity-disconnect dialog while the server is still actively managing that GPU session (`managed_active=true`, never after idle auto-stop or manual stop). **Use at your own risk**: automated interaction with Colab's inactivity dialog may violate Google Colab's Terms of Service.
+- `notify`: optional WeCom group webhook for actionable alerts (captcha/blocked, grabber offline while waiting, auto-reconnect failure or unexpected new VM, etc.), bypassing overseas proxy automatically.
 
 ## CLI Helper Scripts (`bin/`)
 

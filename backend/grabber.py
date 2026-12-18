@@ -94,6 +94,14 @@ class GrabberHub:
         self._active_grab: Optional[dict[str, Any]] = None
         self._ws_lock = asyncio.Lock()
         self._on_change_cb: Optional[Callable[[], Any]] = None
+        self._session_policy: dict[str, Any] = {
+            "auto_reconnect_on_inactivity": bool(cfg.grabber.auto_reconnect_on_inactivity),
+            "managed_active": False,
+            "managed_endpoint": None,
+            "managed_gpu": None,
+            "accept": list(cfg.grabber.accept),
+            "max_attempts_per_hour": 6,
+        }
 
     def set_on_change(self, cb: Optional[Callable[[], Any]]) -> None:
         self._on_change_cb = cb
@@ -112,6 +120,44 @@ class GrabberHub:
         if self.is_online() or self._offline_since is None:
             return None
         return max(0.0, time.monotonic() - self._offline_since)
+
+    def get_session_policy(self) -> dict[str, Any]:
+        return {
+            "type": "session_policy",
+            "auto_reconnect_on_inactivity": bool(self.cfg.grabber.auto_reconnect_on_inactivity),
+            "managed_active": bool(self._session_policy.get("managed_active", False)),
+            "managed_endpoint": self._session_policy.get("managed_endpoint") or None,
+            "managed_gpu": self._session_policy.get("managed_gpu") or None,
+            "accept": list(self.cfg.grabber.accept),
+            "max_attempts_per_hour": int(self._session_policy.get("max_attempts_per_hour") or 6),
+        }
+
+    def update_session_policy(
+        self,
+        *,
+        managed_active: bool,
+        managed_endpoint: Optional[str] = None,
+        managed_gpu: Optional[str] = None,
+    ) -> None:
+        ep = (managed_endpoint or "").strip() or None
+        gpu = (managed_gpu or "").strip() or None
+        active = bool(managed_active and ep)
+        prev = (
+            self._session_policy.get("managed_active"),
+            self._session_policy.get("managed_endpoint"),
+            self._session_policy.get("managed_gpu"),
+        )
+        nxt = (active, ep if active else None, gpu if active else None)
+        self._session_policy["managed_active"] = nxt[0]
+        self._session_policy["managed_endpoint"] = nxt[1]
+        self._session_policy["managed_gpu"] = nxt[2]
+        if prev != nxt and self._ws is not None:
+            payload = self.get_session_policy()
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._send_json(self._ws, payload))
+            except RuntimeError:
+                pass
 
     def get_status(self) -> dict[str, Any]:
         g = self._active_grab
@@ -202,7 +248,14 @@ class GrabberHub:
             meta={"version": self._version, "account": self._account},
         )
         self._emit_change()
-        await self._send_json(ws, {"type": "hello_ok", "server_version": self.server_version})
+        await self._send_json(
+            ws,
+            {
+                "type": "hello_ok",
+                "server_version": self.server_version,
+                "session_policy": self.get_session_policy(),
+            },
+        )
 
         # 若存在进行中的抢卡请求，断线重连后自动重发 grab（幂等）
         active = self._active_grab
@@ -253,6 +306,29 @@ class GrabberHub:
                         meta={"version": self._version, "account": self._account},
                     )
                     self._emit_change()
+
+    async def _maybe_notify_page_event(self, ev: dict[str, Any]) -> None:
+        if self.notifier is None or not isinstance(ev, dict):
+            return
+        etype = str(ev.get("event_type") or "").strip().lower()
+        if etype != "auto_reconnect_result":
+            return
+        meta = ev.get("meta") if isinstance(ev.get("meta"), dict) else {}
+        sev = str(ev.get("severity") or "info").strip().lower()
+        same_vm = meta.get("same_vm")
+        before_ep = str(meta.get("before_endpoint") or "").strip() or None
+        after_ep = str(meta.get("after_endpoint") or "").strip() or None
+        gpu = str(ev.get("gpu") or "").strip() or None
+        detail = str(ev.get("summary") or ev.get("detail_text") or "").strip()
+
+        if same_vm is False and after_ep:
+            await self.notifier.notify_auto_reconnect_alert(
+                "new_vm", detail, gpu=gpu, before_endpoint=before_ep, after_endpoint=after_ep
+            )
+        elif sev == "error":
+            await self.notifier.notify_auto_reconnect_alert(
+                "failed", detail, gpu=gpu, before_endpoint=before_ep, after_endpoint=after_ep
+            )
 
     def _record_ext_lifecycle(
         self,
@@ -324,6 +400,7 @@ class GrabberHub:
                 ack_id = self._ingest_page_event(msg)
                 if ack_id:
                     await self._send_json(self._ws, {"type": "event_ack", "event_ids": [ack_id]})
+                await self._maybe_notify_page_event(msg)
             except Exception as exc:
                 logger.warning("处理扩展 page_event 失败: %s", exc)
             return

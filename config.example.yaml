@@ -47,6 +47,8 @@ grabber:
     - "G4"
   interval_s: 60
   max_minutes: 60
+  # 检测到 Colab“因长时间没有活动已断开连接”对话框时是否自动点击“重新连接”（默认关闭；启用需自行承担 Colab ToS 风险）
+  auto_reconnect_on_inactivity: false
 
 notify:
   enabled: false

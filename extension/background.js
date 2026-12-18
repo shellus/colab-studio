@@ -44,6 +44,17 @@ let logs = [];
 let attemptTimestamps = [];
 let pendingEvents = [];
 let lastScreenshotAt = 0;
+let serverPolicy = {
+  auto_reconnect_on_inactivity: false,
+  managed_active: false,
+  managed_endpoint: null,
+  managed_gpu: null,
+  accept: ["H100", "A100", "G4"],
+  max_attempts_per_hour: 6,
+};
+let autoReconnectTimestamps = [];
+let autoReconnectInFlight = false;
+let lastAutoReconnectAt = 0;
 
 function hhmmNow() {
   return new Date().toTimeString().slice(0, 5);
@@ -153,6 +164,7 @@ function persistRuntimeState() {
         wsState,
         wsError,
         serverVersion,
+        serverPolicy,
         lastMessageAt,
         detectedAccount: config.detectedAccount,
         attemptsLastHour: attemptTimestamps.length,
@@ -396,6 +408,9 @@ function handleServerMessage(msg) {
       wsState = "authenticated";
       serverVersion = String(msg.server_version || "");
       wsError = "";
+      if (msg.session_policy && typeof msg.session_policy === "object") {
+        handleSessionPolicy(msg.session_policy);
+      }
       addLog(`已连上 Colab Studio 服务端（版本 ${serverVersion || "未知"}），进入待命`, "success");
       persistRuntimeState();
       flushPendingEvents();
@@ -405,6 +420,9 @@ function handleServerMessage(msg) {
       break;
     case "event_ack":
       handleEventAck(msg);
+      break;
+    case "session_policy":
+      handleSessionPolicy(msg);
       break;
     case "grab":
       handleGrabCommand(msg);
@@ -1260,6 +1278,217 @@ async function handlePageObserverEvent(msg, sender) {
 
   if (wsState === "authenticated") {
     sendWs({ type: "page_event", ...ev });
+  }
+
+  // 仅针对专用 Notebook 的无活动断开对话框，按服务端下发策略与护栏决定是否自动点击“重新连接”
+  if (ev.event_type === "inactivity_disconnect") {
+    void maybeAutoReconnectOnInactivity(ev, tab);
+  }
+}
+
+function handleSessionPolicy(msg) {
+  serverPolicy = {
+    auto_reconnect_on_inactivity: Boolean(msg.auto_reconnect_on_inactivity),
+    managed_active: Boolean(msg.managed_active),
+    managed_endpoint: msg.managed_endpoint ? String(msg.managed_endpoint).trim() : null,
+    managed_gpu: msg.managed_gpu ? String(msg.managed_gpu).trim() : null,
+    accept: Array.isArray(msg.accept) && msg.accept.length ? msg.accept.map(String) : ["H100", "A100", "G4"],
+    max_attempts_per_hour: Math.max(1, Math.min(20, Number(msg.max_attempts_per_hour || 6))),
+  };
+  persistRuntimeState();
+}
+
+function emitBgTimelineEvent(payload) {
+  const ev = {
+    event_id: makeEventId(),
+    event_type: String(payload.event_type || "unknown"),
+    severity: String(payload.severity || "info"),
+    occurred_at: new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00"),
+    gpu: payload.gpu || null,
+    endpoint: payload.endpoint || null,
+    conn_state: payload.conn_state || null,
+    tab_visible: typeof payload.tab_visible === "boolean" ? payload.tab_visible : null,
+    tab_active: typeof payload.tab_active === "boolean" ? payload.tab_active : null,
+    summary: String(payload.summary || ""),
+    detail_text: String(payload.detail_text || ""),
+    screenshot_b64: payload.screenshot_b64 || null,
+    screenshot_note: payload.screenshot_note || null,
+    meta: {
+      ...(payload.meta || {}),
+      version: EXT_VERSION,
+      account: config.detectedAccount || null,
+    },
+  };
+  pendingEvents.push(ev);
+  persistPendingEvents();
+  if (wsState === "authenticated") {
+    sendWs({ type: "page_event", ...ev });
+  }
+}
+
+async function maybeAutoReconnectOnInactivity(triggerEv, tab) {
+  if (!tab || tab.id == null) return;
+  if (!serverPolicy.auto_reconnect_on_inactivity) return;
+  if (!config.enabled) {
+    addLog("检测到无活动断开，但扩展总开关已关闭，跳过自动重连", "info");
+    return;
+  }
+  if (!serverPolicy.managed_active || !serverPolicy.managed_endpoint) {
+    addLog("检测到无活动断开，但服务端当前无托管运行中会话，禁止自动重连", "info");
+    return;
+  }
+  if (activeJob) {
+    addLog("检测到无活动断开，但正在执行抢卡流程，跳过自动重连", "info");
+    return;
+  }
+  const expectedEp = serverPolicy.managed_endpoint;
+  if (triggerEv.endpoint && triggerEv.endpoint !== expectedEp) {
+    addLog(`检测到无活动断开，但页面 endpoint(${triggerEv.endpoint}) 与服务端托管会话(${expectedEp})不一致，跳过自动重连`, "warn");
+    return;
+  }
+  const now = Date.now();
+  if (autoReconnectInFlight || now - lastAutoReconnectAt < 30000) return;
+
+  autoReconnectTimestamps = autoReconnectTimestamps.filter((ts) => now - ts < HOUR_MS);
+  const limitPerHour = serverPolicy.max_attempts_per_hour || 6;
+  if (autoReconnectTimestamps.length >= limitPerHour) {
+    emitBgTimelineEvent({
+      event_type: "auto_reconnect_result",
+      severity: "error",
+      gpu: serverPolicy.managed_gpu,
+      endpoint: expectedEp,
+      conn_state: "disconnected",
+      summary: `已达每小时自动重连上限（${limitPerHour} 次），停止自动重连`,
+      meta: { before_endpoint: expectedEp, after_endpoint: null, same_vm: false, reason: "rate_limited" },
+    });
+    return;
+  }
+
+  autoReconnectInFlight = true;
+  lastAutoReconnectAt = now;
+  const maxAttempts = 2;
+
+  try {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const delayMs = attempt === 1 ? 3000 + Math.floor(Math.random() * 5000) : 15000 + Math.floor(Math.random() * 10000);
+      await new Promise((r) => setTimeout(r, delayMs));
+
+      // 二次确认：延迟期间服务端未主动停机且开关仍开启
+      await loadStateFromStorage();
+      if (!config.enabled || !serverPolicy.auto_reconnect_on_inactivity || !serverPolicy.managed_active || serverPolicy.managed_endpoint !== expectedEp) {
+        addLog("自动重连前二次确认未通过（服务已停机或开关变更），取消重连", "info");
+        return;
+      }
+
+      autoReconnectTimestamps.push(Date.now());
+      emitBgTimelineEvent({
+        event_type: "auto_reconnect_attempt",
+        severity: "info",
+        gpu: serverPolicy.managed_gpu,
+        endpoint: expectedEp,
+        conn_state: "disconnected",
+        tab_active: Boolean(tab.active),
+        summary: `无活动断开自动重连第 ${attempt}/${maxAttempts} 次尝试（延迟 ${(delayMs / 1000).toFixed(1)}s）`,
+        meta: { attempt, max_attempts: maxAttempts, delay_ms: delayMs, before_endpoint: expectedEp },
+      });
+
+      const t0 = Date.now();
+      const res = await sendTabMessage(tab.id, "click_inactivity_reconnect");
+      const durationMs = Number(res?.elapsed_ms || Date.now() - t0);
+
+      if (res?.reason === "captcha") {
+        const cap = await captureTabScreenshotSafe(tab);
+        emitBgTimelineEvent({
+          event_type: "auto_reconnect_result",
+          severity: "error",
+          gpu: serverPolicy.managed_gpu,
+          endpoint: expectedEp,
+          conn_state: "disconnected",
+          summary: "自动重连遇到人机验证，已立即停止",
+          detail_text: String(res?.detail || ""),
+          screenshot_b64: cap.b64,
+          screenshot_note: cap.note,
+          meta: { attempt, before_endpoint: expectedEp, after_endpoint: null, same_vm: false, duration_ms: durationMs, reason: "captcha" },
+        });
+        addLog("自动重连遇到人机验证，已立即停止", "warn");
+        return;
+      }
+
+      if (res?.ok) {
+        const afterEp = String(res.endpoint || "").trim() || null;
+        const gotGpu = normalizeModel(res.gpu || serverPolicy.managed_gpu || "");
+        const sameVm = Boolean(afterEp && afterEp === expectedEp);
+
+        if (sameVm) {
+          emitBgTimelineEvent({
+            event_type: "auto_reconnect_result",
+            severity: "info",
+            gpu: gotGpu || serverPolicy.managed_gpu,
+            endpoint: afterEp,
+            conn_state: "connected",
+            tab_active: Boolean(tab.active),
+            summary: `自动重连成功，回到同一 VM（${gotGpu || "GPU"}，耗时 ${(durationMs / 1000).toFixed(1)}s）`,
+            meta: { attempt, before_endpoint: expectedEp, after_endpoint: afterEp, same_vm: true, duration_ms: durationMs, reason: "reconnected" },
+          });
+          addLog(`无活动断开自动重连成功，回到同一 VM（${afterEp}，耗时 ${(durationMs / 1000).toFixed(1)}s）`, "success");
+          return;
+        }
+
+        // 连上了不同的 VM（或未读到 endpoint）：检查卡型，不可接受卡型立即释放避免留下游离小卡
+        let releasedDowngraded = false;
+        if (gotGpu && !isAcceptedGpu(gotGpu, serverPolicy.accept)) {
+          await sendTabMessage(tab.id, "disconnect_and_delete", {
+            force: true,
+            protectedModels: serverPolicy.accept,
+          });
+          releasedDowngraded = true;
+        }
+        const cap = await captureTabScreenshotSafe(tab);
+        emitBgTimelineEvent({
+          event_type: "auto_reconnect_result",
+          severity: "warning",
+          gpu: gotGpu || null,
+          endpoint: afterEp,
+          conn_state: releasedDowngraded ? "disconnected" : "connected",
+          summary: releasedDowngraded
+            ? `自动重连变成新 VM 且为不可接受卡型（${gotGpu}），已自动释放`
+            : `自动重连变成新 VM（${expectedEp} → ${afterEp || "未知"}，GPU=${gotGpu || "未知"}）`,
+          screenshot_b64: cap.b64,
+          screenshot_note: cap.note,
+          meta: {
+            attempt,
+            before_endpoint: expectedEp,
+            after_endpoint: afterEp,
+            same_vm: false,
+            duration_ms: durationMs,
+            released_downgraded: releasedDowngraded,
+            reason: "new_vm",
+          },
+        });
+        addLog(`自动重连未回到原 VM（原 ${expectedEp} → 新 ${afterEp || "未知"}）`, "warn");
+        return;
+      }
+
+      // 失败：若还有重试机会则继续下一轮退避，否则上报 error
+      if (attempt >= maxAttempts) {
+        const cap = await captureTabScreenshotSafe(tab);
+        emitBgTimelineEvent({
+          event_type: "auto_reconnect_result",
+          severity: "error",
+          gpu: serverPolicy.managed_gpu,
+          endpoint: expectedEp,
+          conn_state: "disconnected",
+          summary: `自动重连连续 ${maxAttempts} 次失败（${res?.reason || res?.error || "未知原因"}）`,
+          detail_text: String(res?.detail || res?.error || ""),
+          screenshot_b64: cap.b64,
+          screenshot_note: cap.note,
+          meta: { attempt, before_endpoint: expectedEp, after_endpoint: null, same_vm: false, duration_ms: durationMs, reason: res?.reason || "failed" },
+        });
+        addLog(`无活动断开自动重连连续 ${maxAttempts} 次失败`, "warn");
+      }
+    }
+  } finally {
+    autoReconnectInFlight = false;
   }
 }
 

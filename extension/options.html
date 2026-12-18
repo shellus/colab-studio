@@ -293,6 +293,14 @@
             <input id="enableNotifications" type="checkbox" />
           </div>
 
+          <div class="toggle-item">
+            <div>
+              <div class="toggle-title">无活动断开自动重连（由服务端 config.yaml 控制）</div>
+              <div class="toggle-desc">开启后仅在服务端托管大卡运行期间、检测到 Colab 无活动断开对话框时自动点击“重新连接”（关闭上方总开关可在本地强制停用）。</div>
+            </div>
+            <span id="autoReconnectPolicyBadge" style="font-size: 12px; font-weight: 600; white-space: nowrap;">未连接服务端</span>
+          </div>
+
           <div class="field">
             <label class="field-label" for="maxAttemptsPerHour">每小时尝试上限（默认：6 次）</label>
             <input id="maxAttemptsPerHour" type="number" min="1" max="30" />

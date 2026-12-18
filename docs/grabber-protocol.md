@@ -39,13 +39,15 @@ Colab Studio 需要 GPU 时，由运行在 Colab 账号浏览器 Profile 里的�
 | `cancel` | `request_id` | 停止抢卡；若已连上但服务端尚未接管，断开释放 |
 | `ping` | `ts` | 心跳，30 秒一次；扩展 75 秒收不到任何消息即重连 |
 | `event_ack` | `event_ids`（字符串数组） | 确认服务端已落盘的观测事件 ID，扩展据此清理本地离线缓冲 |
+| `session_policy` | `auto_reconnect_on_inactivity`, `managed_active`, `managed_endpoint`, `managed_gpu`, `accept`, `max_attempts_per_hour` | v1.4+ 下发无活动断开自动重连策略与当前服务端托管会话状态（`hello_ok` 后及状态变更时主动推送） |
 
 ### 常态观测事件类型（只观测，不干预）
 
 扩展 v1.3+ 常驻观测专用 Notebook 标签页（不限于抢卡期间），绝不自动点击“是否仍在使用 / 重新连接”等按钮或模拟用户活动：
 
-- 扩展事件（`source="extension"`）：`ext_connected`、`ext_disconnected`、`tab_loaded`、`tab_visibility`、`conn_state_changed`、`inactivity_prompt`（断开前的“是否仍在使用”提示）、`inactivity_disconnect`（已因长时间无活动/空闲超时断开连接的对话框）、`captcha_prompt`、`dialog_shown`、`dialog_dismissed`。
+- 扩展事件（`source="extension"`）：`ext_connected`、`ext_disconnected`、`tab_loaded`、`tab_visibility`、`conn_state_changed`、`inactivity_prompt`（断开前的“是否仍在使用”提示）、`inactivity_disconnect`（已因长时间无活动/空闲超时断开连接的对话框）、`auto_reconnect_attempt`、`auto_reconnect_result`、`captcha_prompt`、`dialog_shown`、`dialog_dismissed`。
 - 服务端事件（`source="server"`）：`session_adopted`、`session_started`、`session_stopped`、`session_lost`、`kernel_disconnected`、`keepalive_failed`。
+- 无活动断开自动重连（`grabber.auto_reconnect_on_inactivity`，默认关闭）：仅当服务端开启开关且 `managed_active=true`（服务端未主动停机）时，扩展在检测到 `inactivity_disconnect` 对话框后经短暂随机延迟单次点击“重新连接”，并核对是否回到原 `managed_endpoint`（失败最多退避重试 1 次，每小时上限 6 次，遇验证码立即停止）。此行为可能违反 Google Colab 服务条款，默认关闭、风险由使用者自担。
 - 异常事件在标签页处于激活可见状态时通过 `captureVisibleTab` 附带 JPEG 截图；若不在前台，不强切焦点，降级为无截图并在 `screenshot_note` 记录原因。
 - 旧版扩展（不发送 `page_event`、忽略 `event_ack`）完全向后兼容。
 

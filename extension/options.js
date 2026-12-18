@@ -13,6 +13,7 @@ const DEFAULTS = {
 
 const els = {
   currentServerDisplay: document.getElementById("currentServerDisplay"),
+  autoReconnectPolicyBadge: document.getElementById("autoReconnectPolicyBadge"),
   enabled: document.getElementById("enabled"),
   autoDeleteDowngraded: document.getElementById("autoDeleteDowngraded"),
   autoOpenTab: document.getElementById("autoOpenTab"),
@@ -32,7 +33,7 @@ const els = {
 };
 
 async function load() {
-  const data = await chrome.storage.local.get([...Object.keys(DEFAULTS), "serverUrl", "token", "notebookUrl"]);
+  const data = await chrome.storage.local.get([...Object.keys(DEFAULTS), "serverUrl", "token", "notebookUrl", "__runtimeState"]);
   els.enabled.checked = data.enabled !== undefined ? Boolean(data.enabled) : DEFAULTS.enabled;
   els.autoDeleteDowngraded.checked =
     data.autoDeleteDowngraded !== undefined ? Boolean(data.autoDeleteDowngraded) : DEFAULTS.autoDeleteDowngraded;
@@ -49,6 +50,18 @@ async function load() {
   els.token.value = data.token || "";
   els.notebookUrl.value = data.notebookUrl || "";
   els.currentServerDisplay.textContent = data.serverUrl || "未配置";
+  const pol = data.__runtimeState?.serverPolicy;
+  if (els.autoReconnectPolicyBadge) {
+    if (!pol) {
+      els.autoReconnectPolicyBadge.textContent = "等待服务端下发";
+    } else if (pol.auto_reconnect_on_inactivity) {
+      els.autoReconnectPolicyBadge.textContent = pol.managed_active
+        ? `已开启（托管中 ${pol.managed_gpu || ""}）`
+        : "已开启（当前无托管会话）";
+    } else {
+      els.autoReconnectPolicyBadge.textContent = "已关闭（服务端默认）";
+    }
+  }
 }
 
 els.toggleToken.addEventListener("click", () => {

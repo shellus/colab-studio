@@ -54,7 +54,8 @@ extension/
 
 除按需抢卡外，扩展还会常驻被动观测专用 Notebook 标签页的状态变化，并将事件经 `/api/grabber/ws` 回传服务端存档（管理员可在 `/admin?tab=timeline` 查看）：
 
-- **只观测，不干预**：绝不为保活模拟用户活动，绝不自动点击“是否仍在使用 / Are you still there / 重新连接”等按钮，也绝不强切浏览器窗口焦点。
+- **只观测，不干预（默认）**：默认配置下绝不为保活模拟用户活动，绝不自动点击任何对话框按钮，也绝不强切浏览器窗口焦点。
+- **可选：无活动断开自动重连（v1.4+，默认关闭，自担风险）**：仅当服务端 `config.yaml` 显式开启 `grabber.auto_reconnect_on_inactivity: true`、扩展总开关开启、且服务端仍处于托管运行态（`managed_active=true`，未停机）时，检测到 `inactivity_disconnect` 对话框后才会经短暂随机延迟点击“重新连接”，并核对是否回到原 VM（遇验证码立即停止、每小时次数上限、全程记录 `auto_reconnect_attempt` / `auto_reconnect_result`）。该选项可能违反 Google Colab 服务条款，默认关闭。
 - **观测内容**：页面加载/重载、前后台可见性变化、运行时连接态变化（已连接/分配中/断开）、对话框出现与消失及其文本（将“无活动/仍在使用”提示独立识别为 `inactivity_prompt`，与 `captcha_prompt` 区分）。
 - **取证与离线缓冲**：异常事件在标签页处于前台激活状态时附带 JPEG 截图（`captureVisibleTab`，Chrome MV3 要求在 `host_permissions` 中声明 `<all_urls>`，扩展脚本仍严格仅注入 `https://colab.research.google.com/*` 且只观测专用 Notebook 标签页），若处于后台则自动降级为无截图并记录原因；扩展离线期间事件暂存在 `chrome.storage.local`（最多 100 条），重连后批量补传并在收到服务端 `event_ack` 后清理。
 

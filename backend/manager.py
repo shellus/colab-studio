@@ -823,7 +823,23 @@ class InstanceManager:
         except Exception as exc:
             logger.debug("记录服务端会话事件失败 (%s): %s", event_type, exc)
 
+    def _sync_grabber_policy(self) -> None:
+        if self.grabber is None or not hasattr(self.grabber, "update_session_policy"):
+            return
+        ep = self.colab.get_current_endpoint() if hasattr(self.colab, "get_current_endpoint") else ""
+        gpu = getattr(self.colab, "active_gpu", None) or self._last_known_gpu or ""
+        managed_active = self.state in ("idle", "busy") and bool(ep)
+        try:
+            self.grabber.update_session_policy(
+                managed_active=managed_active,
+                managed_endpoint=ep or None,
+                managed_gpu=gpu or None,
+            )
+        except Exception as exc:
+            logger.debug("同步 grabber session_policy 失败: %s", exc)
+
     def _schedule_instance_broadcast(self) -> None:
+        self._sync_grabber_policy()
         try:
             loop = asyncio.get_running_loop()
             loop.create_task(self._broadcast_instance())
@@ -1693,6 +1709,7 @@ class InstanceManager:
                 meta={"reason": reason, "operator": operator or "system"},
             )
             self.state = "stopping"
+            self._sync_grabber_policy()
             try:
                 if hasattr(self.kernel, "close"):
                     await self.kernel.close()

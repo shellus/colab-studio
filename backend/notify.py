@@ -158,6 +158,32 @@ class Notifier:
             dedupe_window_s=600.0,
         )
 
+    async def notify_auto_reconnect_alert(
+        self,
+        kind: str,
+        detail: str,
+        *,
+        gpu: Optional[str] = None,
+        before_endpoint: Optional[str] = None,
+        after_endpoint: Optional[str] = None,
+    ) -> bool:
+        k = (kind or "failed").strip().lower()
+        title = "⚠️ Colab 自动重连变成新 VM" if k == "new_vm" else "⚠️ Colab 无活动自动重连失败"
+        lines = [
+            f"GPU：{gpu or '-'}",
+            f"原会话：{before_endpoint or '-'}",
+        ]
+        if after_endpoint:
+            lines.append(f"新会话：{after_endpoint}")
+        lines.append(f"说明：{detail or '请查看管理页会话时间线'}")
+        return await self.emit(
+            f"grabber:auto_reconnect:{k}:{before_endpoint or 'none'}",
+            title,
+            lines,
+            level="error",
+            dedupe_window_s=float(self.cfg.notify.error_dedupe_minutes * 60),
+        )
+
     async def notify_big_gpu_acquired(self, gpu: str, source: str, elapsed_s: float) -> bool:
         lines = [
             f"卡型：{gpu}",

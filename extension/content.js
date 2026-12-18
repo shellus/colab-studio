@@ -1190,6 +1190,78 @@
             sendResponse(res);
             break;
           }
+          case "click_inactivity_reconnect": {
+            const t0 = Date.now();
+            const blk0 = detectBlocker();
+            if (blk0?.kind === "captcha") {
+              sendResponse({ ok: false, reason: "captcha", detail: blk0.text, elapsed_ms: Date.now() - t0 });
+              break;
+            }
+            const dlgs = activeDialogs();
+            let targetDlg = null;
+            for (const d of dlgs) {
+              const c = classifyDialog(d);
+              if (c?.kind === "inactivity_disconnect") {
+                targetDlg = d;
+                break;
+              }
+            }
+            if (!targetDlg) {
+              const stNow = connState();
+              if (stNow === "connected") {
+                sendResponse({
+                  ok: true,
+                  already_connected: true,
+                  gpu: assignedGpu(false) || "",
+                  endpoint: currentEndpointId() || "",
+                  elapsed_ms: Date.now() - t0,
+                });
+              } else {
+                sendResponse({ ok: false, reason: "dialog_not_found", conn_state: stNow, elapsed_ms: Date.now() - t0 });
+              }
+              break;
+            }
+            const btn =
+              findIn(targetDlg, /^(重新连接|Reconnect)$/i) ||
+              Array.from(targetDlg.querySelectorAll("md-text-button, md-filled-button, button, [role=button]")).find((b) =>
+                /重新连接|Reconnect/i.test((b.textContent || "").trim())
+              );
+            if (!btn) {
+              sendResponse({ ok: false, reason: "reconnect_button_not_found", elapsed_ms: Date.now() - t0 });
+              break;
+            }
+            const clickTarget = clickable(btn);
+            if (typeof clickTarget.click === "function") clickTarget.click();
+            else fire(clickTarget);
+
+            // 等待重连结果（最多 20 秒），遇验证码立即终止
+            let connected = false;
+            let gotGpu = "";
+            let gotEndpoint = "";
+            let stopReason = "timeout";
+            for (const end = Date.now() + 20000; Date.now() < end; await sleep(800)) {
+              const blk = detectBlocker();
+              if (blk?.kind === "captcha") {
+                stopReason = "captcha";
+                break;
+              }
+              if (connState() === "connected") {
+                connected = true;
+                gotGpu = assignedGpu(false) || "";
+                gotEndpoint = currentEndpointId() || "";
+                if (gotEndpoint || Date.now() - t0 >= 4000) break;
+              }
+            }
+            sendResponse({
+              ok: connected,
+              connected,
+              gpu: gotGpu,
+              endpoint: gotEndpoint,
+              reason: connected ? "reconnected" : stopReason,
+              elapsed_ms: Date.now() - t0,
+            });
+            break;
+          }
           default:
             sendResponse({ ok: false, error: `unknown action: ${msg.action}` });
         }

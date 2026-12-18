@@ -130,6 +130,7 @@ class GrabberConfig(BaseModel):
     select_order: List[str] = Field(default_factory=lambda: ["H100", "G4"])
     interval_s: int = Field(default=60, ge=10, le=3600)
     max_minutes: int = Field(default=60, ge=1, le=720)
+    auto_reconnect_on_inactivity: bool = False
 
 
 class NotifyConfig(BaseModel):
