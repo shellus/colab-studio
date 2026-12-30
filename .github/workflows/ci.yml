@@ -25,13 +25,15 @@ jobs:
       - name: Test and build image
         run: |
           (python -m pytest) & tests=$!
-          docker build --provenance=false \
+          # 复用上次的镜像层，未变化的层摘要不变，部署时不用重新下载
+          docker build --provenance=false --cache-from "$IMAGE:cache" --build-arg BUILDKIT_INLINE_CACHE=1 \
             --label org.opencontainers.image.revision="$GITHUB_SHA" \
             --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            -t "$IMAGE:$GITHUB_SHA" .
+            -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:cache" .
           wait "$tests"
       - name: Push image
         if: github.event_name == 'push'
         run: |
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:cache"
